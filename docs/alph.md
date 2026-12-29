@@ -1,0 +1,74 @@
+# Alph: Pikmin 3 Deluxe
+
+Alph is a static recompilation of *Pikmin 3 Deluxe* (title `0100F4C009322000`, update 262144) built from this repository. Like the TotK port it is a recompilation, not a source decompilation: the ARM code is translated to C by a program, on the player's machine, and no game code is in the repository.
+
+## The game is 32-bit
+
+`main.npdm` has the 64-bit flag off, every relocation is an `R_ARM_*` type, and the code is ARMv7/ARMv8 A32 with no Thumb. Everything here that reads or runs ARM64 code cannot be used for it: `recomp/*.py`, `runtime/cpu.h`, `runtime/simd.h`, `tests/diff`. The host functions in `runtime/` read arguments from 64-bit registers and lay structures out with 8-byte pointers, so they need a 32-bit calling layer before the game can use them.
+
+| | TotK 1.4.3 | Pikmin 3 Deluxe |
+|---|---|---|
+| Code | ARM64 | ARM A32 |
+| SDK | 20.5.22 | 8.2.0 |
+| Middleware | | G3d, Ui2d, Vfx, Atk, Font 8.2.0; NEX 4.6.3 (rankings) |
+| Movies | VP9 | H.264 in MP4 |
+| Archives | zstd | Yaz0 SARC (`.szs`) |
+| Shaders | | BFSHA archives |
+
+## What works
+
+| Step | Tool | Result |
+|---|---|---|
+| Load the 32-bit modules, find code | `recomp/a32/image.py`, `discover.py` | 122,970 functions, 1,589 switches, no unexplained unconditional jump |
+| Lift to C | `recomp/a32/lift.py`, `gen.py` | 99.94 % of instruction sites; the rest are deliberate traps, literal data reached after calls that do not return, and AES/SHA |
+| Compile and link | `tools/build_alph.py` | a native x86-64 exe |
+| Boot | `runtime/a32/boot32.c` | all static constructors, then SDK start-up as far as the first service, `sm:` |
+
+Nothing is drawn yet, and `nnMain` is not reached.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install numpy==2.5.4 capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5 ziglang
+.venv\Scripts\python recomp\a32\gen.py --exefs <dump>\exefs --out generated\pikmin3
+.venv\Scripts\python tools\build_alph.py
+build\pikmin3\alph.exe            # --trace lists the SVCs
+```
+
+Checks, after every change to `recomp/a32` or `runtime/a32/cpu32.h`:
+
+- `tests\a32\insn.py --exefs <dump>\exefs`: the game's instructions against Unicorn from random state, 0 failures. `--coverage` lists what the lifter rejects.
+- `tests\a32\boot.py`: start-up as lifted code against the original in Unicorn, same SVC count and the same memory. Five words differ because they come from the clock.
+
+Known limits of the lifted code: AES and SHA instructions trap; the exclusive monitor is a compare-and-swap (A->B->A goes unnoticed); FPSCR exception flags are not kept.
+
+## Plan
+
+Each stage is needed by the ones after it.
+
+1. **Host layer for 32-bit guests.** Threads, synchronisation and virtual cores (`runtime/kernel.c`), then `nn::fs`, `os`, `hid`, `account`, `oe`, `vi`, `time` by symbol. `main` imports 639 functions; 194 are libc and libc++, which the lifted SDK provides itself. Reaches `nnMain` and the first file reads.
+2. **Graphics.** The NVN front end with 32-bit objects and arguments over the existing Vulkan back end and shader translator. Reaches the title screen.
+3. **Audio and movies.** `nn::audio` of SDK 8.2, and an H.264 decoder (Media Foundation on Windows; FFmpeg from MSYS2 is GPL and is never linked).
+4. **Playable start to finish at the original 30 fps.** The reference for everything below.
+5. **Shader pre-compilation.** Enumerate the BFSHA variations at install, translate them and build the pipelines, as the TotK port does with its list.
+6. **Aspect ratios 16:10, 21:9, 2.4:1, 32:9.** Camera projection, culling, and Ui2d layouts anchored to the screen's edges.
+7. **Input.** Rebindable keyboard and mouse, mouse aiming for the cursor, controllers, and glyphs for the device in use. The runtime's input mapping carries over; the button textures are new.
+8. **Unlocked frame rate.** See below.
+9. **Online co-op.** See below.
+
+### Frame rate and online play are one design
+
+The game's rules run at a fixed rate. Two ways to draw more frames:
+
+- change the time step: every timer and physics constant that assumes the old step has to be found and fixed, and two machines at different frame rates compute different games;
+- keep the simulation at its own rate and draw interpolated camera, actor and bone transforms between two steps: real rendered frames at any rate, with the same rules on every machine.
+
+Alph takes the second one, because online play depends on it.
+
+Online co-op runs the split-screen game on both machines, each drawing only its own player's view at full screen. The machines exchange controller input for each simulation step, not world state (lockstep with input delay). This fits a game with about a hundred Pikmin plus enemies, whose state is large but whose input is small. It needs:
+
+- the two simulations to stay identical: random seeds, the clock, file load completion and the order of worker threads have to be the same on both sides. Both run the same lifted code, so arithmetic already agrees;
+- a hash of the game state every few steps, to detect a divergence and resynchronise from a save state;
+- the second view's draw and culling switched off without changing what the simulation does with it;
+- a transport with NAT traversal. Nintendo's servers and NEX are not used.
+
+Whether the simulation can be made deterministic is the main risk of the whole project. It should be measured as soon as stage 4 allows: two runs with the same recorded input, state hashes compared step by step.

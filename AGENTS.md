@@ -2,6 +2,8 @@
 
 Static recompilation of *Tears of the Kingdom* (Switch, ARM64) into a native Windows x86-64 exe with a Vulkan renderer. Design: [docs/architecture.md](docs/architecture.md). Toolchain, build commands and tests: [docs/building.md](docs/building.md).
 
+*Pikmin 3 Deluxe* (project name Alph) is built from this repository too. It is a 32-bit ARM game with its own front end, `recomp/a32`, `runtime/a32` and `tests/a32`: status, checks and plan in [docs/alph.md](docs/alph.md).
+
 ## Game content boundary
 
 This repository is public. Game data lives outside it and every derived file stays in ignored folders.
