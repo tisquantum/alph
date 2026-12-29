@@ -1,0 +1,35 @@
+// The 32-bit kernel's interface to the rest of the runtime, and the guest address space it manages.
+#pragma once
+#include <stdio.h>
+
+#include "platform/platform.h"
+#include "runtime32.h"
+
+// All below 4 GiB and above what Windows places there; the modules start at 0x02000000 (recomp/a32/gen.py).
+#define TLS_ADDR 0x01800000u
+#define TLS_REGION_SIZE 0x20000u
+#define STACK_ADDR 0x01C00000u        // the main thread's
+#define STACK_SIZE 0x00200000u        // main.npdm asks for 1 MiB
+#define STACK_REGION 0x40000000u      // where the SDK maps thread stacks
+#define STACK_REGION_SIZE 0x20000000u
+#define HEAP_ADDR 0x80000000u          // Windows owns the page at 0x7FFE0000
+#define HEAP_MAX 0x70000000u           // the game takes 0x60900000 and 0x3400000 at once
+#define MEMORY_TOTAL (HEAP_MAX + MEMORY_FIXED)   // the game makes all of it but the used part its heap
+#define MEMORY_FIXED 0x06000000ull    // code, stacks and thread-local storage counted as used
+
+extern int rt32_trace_svc;
+
+void kern32_run_main(void (*fn)(Cpu32 *c), uint32_t sp);   // fn becomes the guest's main thread; returns when it ends
+uint32_t kern32_main_handle(void);
+Cpu32 *kern32_cpu(void);                                   // the calling guest thread's, NULL on a host thread
+uint64_t kern32_svc_count(void);
+void kern32_report(void);
+int kernel32_test(void);                                   // kernel32_test.c; 0 when everything passed
+void kern32_name_thread(uint32_t handle, const char *name);
+
+// Around host work that may block: the thread gives up its virtual core meanwhile.
+void kern32_away(void);
+void kern32_back(void);
+
+void kern32_event_new(uint32_t *writable, uint32_t *readable);
+void kern32_event_signal(uint32_t handle);                 // from any thread

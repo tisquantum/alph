@@ -1,0 +1,22 @@
+// Host versions of SDK functions. rt32_override replaces a guest function wherever it is reached through its address,
+// which is how every import and every call between SDK objects goes.
+#pragma once
+#include "kernel32.h"
+
+#define RESULT(module, description) ((module) | (description) << 9)
+
+void rt32_override(const char *symbol, Fn32 fn);           // stops when no module defines the symbol
+uint32_t rt32_symbol(const char *name);                    // 0 when none defines it
+
+A32_INL uint32_t arg_stack(const Cpu32 *c, int i) { return ld_u32(c->r[13] + 4 * (uint32_t)i); }
+A32_INL uint64_t arg_pair(const Cpu32 *c, int reg) { return (uint64_t)c->r[reg + 1] << 32 | c->r[reg]; }
+A32_INL const char *guest_str(uint32_t a) { return a ? (const char *)(uintptr_t)a : ""; }
+
+void host32_return_0(Cpu32 *c);
+void host32_return_1(Cpu32 *c);
+
+void services32_bind(void);
+void devices32_bind(void);
+void nvn32_bind(void);
+uint64_t nvn32_presents(void);       // frames the game has shown
+void fs32_bind(const char *romfs, const char *save);

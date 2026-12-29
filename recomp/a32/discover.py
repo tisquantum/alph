@@ -8,6 +8,9 @@ Switches have one compiler idiom:
     cmp i, #n; bhi default; add t, pc, #k; ldr x, [t, i, lsl #2]; ...; add pc, t, x
 with table entries relative to t. A table ends before the first code it points to, and at the cmp's bound when that is
 found (the cmp may test one value only, `cmp i, #7; beq`, so the bound is an upper limit, not a count).
+
+The division helpers enter an unrolled loop of 32 steps by the shift count, here with three instructions a step:
+    add ip, pc, #k; sub ip, ip, n, lsl #2; sub ip, ip, n, lsl #3; ...; bx ip
 """
 from bisect import bisect_right
 
@@ -148,6 +151,15 @@ class Code:
                         for t in set(targets):
                             jumps.append((a, t))
                             stack.append(t)
+                elif kind == 'bx':
+                    ladder = self._ladder(a, w & 15)
+                    if ladder:
+                        self.tables[a] = ladder
+                        for t in ladder:
+                            jumps.append((a, t))
+                            stack.append(t)
+                    elif ladder is not None:
+                        self.odd.append((a, kind))
                 elif kind in ('ldm', 'ldr') and not self._plt(a):
                     self.odd.append((a, kind))
                 if kind and kind != 'blx' and cond == COND_AL:
@@ -170,6 +182,22 @@ class Code:
             if w & 0xFF7F0000 == 0xE51F0000 and w >> 12 & 15 == reg:
                 v = self.literal(b + 8 + (w & 0xFFF if w >> 23 & 1 else -(w & 0xFFF)))
                 return None if v is None else (a + 8 + v) & 0xFFFFFFFF
+        return None
+
+    def _ladder(self, a, reg):
+        """Entries of the unrolled loop that `bx reg` at a jumps into; [] when reg is made from the PC in another way,
+        None when it is not made from the PC."""
+        step = 0
+        for b in range(a - 4, max(a - 4 * 8, self.lo) - 1, -4):
+            w = self.word(b)
+            if w & 0xFFFFF000 == 0xE28F0000 | reg << 12:            # add reg, pc, #k
+                top = b + 8 + imm12(w)
+                if not step or step % 4:
+                    return []
+                out = [top - step * n for n in range(32)]
+                return out if all(self.nso.in_text(t) for t in out) else []
+            if w & 0xFFFFF070 == 0xE0400000 | reg << 16 | reg << 12:   # sub reg, reg, n, lsl #s
+                step += 1 << (w >> 7 & 31)
         return None
 
     def _switch(self, a, w):

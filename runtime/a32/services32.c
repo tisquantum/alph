@@ -1,0 +1,137 @@
+// Host versions of the small system services: diagnostics, applet, account, clock, network state and play reports.
+//
+// Only the functions in the table are replaced. The SDK's other code still runs lifted, and when it needs a service that
+// is not here it stops at ConnectToNamedPort (kernel32.c), which names what is missing.
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "services32.h"
+
+void host32_return_0(Cpu32 *c) { c->r[0] = 0; }
+void host32_return_1(Cpu32 *c) { c->r[0] = 1; }
+
+// ---- nn::diag
+static void abort_impl(Cpu32 *c) {     // (condition, function, file, line, ...)
+    rt32_fatal("guest abort: %s, in %s (%s:%d)", guest_str(c->r[0]), guest_str(c->r[1]), guest_str(c->r[2]), (int)c->r[3]);
+}
+
+static void abort_result(Cpu32 *c) {   // the same with const Result *, format, ...
+    uint32_t result = arg_stack(c, 0), r = result ? ld_u32(result) : 0;
+    rt32_fatal("guest abort: %s, in %s (%s:%d), result %#x (module %u, description %u): %s", guest_str(c->r[0]),
+               guest_str(c->r[1]), guest_str(c->r[2]), (int)c->r[3], r, r & 0x1FF, r >> 9 & 0x1FFF,
+               guest_str(arg_stack(c, 1)));
+}
+
+// ---- nn::oe
+static void desired_language(Cpu32 *c) {                   // LanguageCode, eight characters, through R0
+    static const char code[8] = "en-US";
+    memcpy((void *)(uintptr_t)c->r[0], code, 8);
+}
+
+// ---- nn::settings
+static void language_is(Cpu32 *c) {                        // (const LanguageCode &, const Language &) -> bool
+    static const char *const codes[] = {"ja", "en-US", "fr", "de", "it", "es", "zh-CN", "ko", "nl", "pt", "ru", "zh-TW",
+                                        "en-GB", "fr-CA", "es-419", "zh-Hans", "zh-Hant"};
+    uint32_t language = ld_u32(c->r[1]);
+    if (language >= sizeof codes / sizeof *codes) rt32_fatal("nn::settings: language %u", language);
+    c->r[0] = !strncmp(guest_str(c->r[0]), codes[language], 8);
+}
+
+// ---- nn::account: one user, always open
+static void open_user(Cpu32 *c) {                          // (UserHandle *out) -> bool
+    memset((void *)(uintptr_t)c->r[0], 0, 24);
+    st_u32(c->r[0], 1);
+    c->r[0] = 1;
+}
+
+static void user_id(Cpu32 *c) {                            // (Uid *out, const UserHandle &)
+    st_u64(c->r[0], 0x1000000000000001ull);                // any value but zero, which means nobody
+    st_u64(c->r[0] + 8, 1);
+    c->r[0] = 0;
+}
+
+static void no_network(Cpu32 *c) { c->r[0] = RESULT(110, 1111); }   // any failure: the game then stays offline
+
+// ---- nn::time
+static void current_time(Cpu32 *c) {                       // (PosixTime *out)
+    st_u64(c->r[0], (uint64_t)time(NULL));
+    c->r[0] = 0;
+}
+
+static void put_calendar(uint32_t out, const struct tm *t) {   // CalendarTime: int16 year, five int8, 8 bytes
+    st_u16(out, (uint16_t)(t->tm_year + 1900));
+    st_u8(out + 2, (uint8_t)(t->tm_mon + 1));
+    st_u8(out + 3, (uint8_t)t->tm_mday);
+    st_u8(out + 4, (uint8_t)t->tm_hour);
+    st_u8(out + 5, (uint8_t)t->tm_min);
+    st_u8(out + 6, (uint8_t)t->tm_sec);
+    st_u8(out + 7, 0);
+}
+
+static void to_calendar(Cpu32 *c) {                        // (CalendarTime *, CalendarAdditionalInfo *, const PosixTime &)
+    struct tm t;
+    uint32_t info = c->r[1];
+    if (!plat_localtime((int64_t)ld_u64(c->r[2]), &t)) rt32_fatal("nn::time: %lld is no date", (long long)ld_u64(c->r[2]));
+    if (c->r[0]) put_calendar(c->r[0], &t);
+    if (info) {                                            // int32 day of week, day of year, then the time zone
+        memset((void *)(uintptr_t)info, 0, 24);
+        st_u32(info, (uint32_t)t.tm_wday);
+        st_u32(info + 4, (uint32_t)t.tm_yday);
+        memcpy((void *)(uintptr_t)(info + 8), "LOCAL", 5);
+        st_u8(info + 16, t.tm_isdst > 0);
+        st_u32(info + 20, (uint32_t)(-plat_tz_west() + (t.tm_isdst > 0 ? 3600 : 0)));
+    }
+    c->r[0] = 0;
+}
+
+static void to_calendar_utc(Cpu32 *c) {                    // CalendarTime, through R0, of const PosixTime &
+    struct tm t;
+    if (!plat_gmtime((int64_t)ld_u64(c->r[1]), &t)) rt32_fatal("nn::time: %lld is no date", (long long)ld_u64(c->r[1]));
+    put_calendar(c->r[0], &t);
+}
+
+void services32_bind(void) {
+    static const struct { const char *symbol; Fn32 fn; } table[] = {
+        {"_ZN2nn2lm10InitializeEv", host32_return_0},
+        {"_ZN2nn4diag34InitializeApplicationAbortObserverEv", host32_return_0},
+        {"_ZN2nn4diag6detail9AbortImplEPKcS3_S3_i", abort_impl},
+        {"_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iS3_z", abort_impl},
+        {"_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iPKNS_6ResultES3_z", abort_result},
+        {"_ZN2nn2oe10InitializeEv", host32_return_0},
+        {"_ZN2nn2oe15SetCpuBoostModeENS0_12CpuBoostModeE", host32_return_0},
+        {"_ZN2nn2oe16GetOperationModeEv", host32_return_1},     // docked
+        {"_ZN2nn2oe18GetDesiredLanguageEv", desired_language},
+        {"_ZN2nn2oe25TryPopNotificationMessageEPj", host32_return_0},
+        {"_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv", host32_return_0},
+        {"_ZN2nn2oe38SetUserInactivityDetectionTimeExtendedEb", host32_return_0},
+        {"_ZN2nn2oe42SetOperationModeChangedNotificationEnabledEb", host32_return_0},
+        {"_ZN2nn3aoc10InitializeEv", host32_return_0},
+        {"_ZN2nn3aoc8FinalizeEv", host32_return_0},
+        {"_ZN2nn4pctl10InitializeEv", host32_return_0},
+        {"_ZN2nn8settingseqERKNS0_12LanguageCodeERKNS0_8LanguageE", language_is},
+        {"_ZN2nn7account10InitializeEv", host32_return_0},
+        {"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE", open_user},
+        {"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE", user_id},
+        {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE", host32_return_0},
+        {"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE", no_network},
+        {"_ZN2nn4nifm10InitializeEv", host32_return_0},
+        {"_ZN2nn4nifm18IsNetworkAvailableEv", host32_return_0},
+        {"_ZN2nn4nifm20SubmitNetworkRequestEv", host32_return_0},
+        {"_ZN2nn4nifm22IsNetworkRequestOnHoldEv", host32_return_0},
+        {"_ZN2nn4time10InitializeEv", host32_return_0},
+        {"_ZN2nn4time8FinalizeEv", host32_return_0},
+        {"_ZN2nn4time13IsInitializedEv", host32_return_1},
+        {"_ZN2nn4time23StandardUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", current_time},
+        {"_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeE", to_calendar},
+        {"_ZN2nn4time19ToCalendarTimeInUtcERKNS0_9PosixTimeE", to_calendar_utc},
+        {"_ZN2nn5prepo10PlayReportC1EPKc", host32_return_0},
+        {"_ZN2nn5prepo10PlayReport9SetBufferEPvj", host32_return_0},
+        {"_ZN2nn5prepo10PlayReport3AddEPKcS3_", host32_return_0},
+        {"_ZN2nn5prepo10PlayReport3AddEPKcx", host32_return_0},
+        {"_ZN2nn5prepo10PlayReport4SaveEv", host32_return_0},
+        {"_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE", host32_return_0},
+        {"_ZN2nn5prepo28RequestImmediateTransmissionEv", host32_return_0},
+    };
+    for (size_t i = 0; i < sizeof table / sizeof *table; i++) rt32_override(table[i].symbol, table[i].fn);
+}

@@ -32,12 +32,14 @@ typedef struct Cpu32 {
         float f32[64];
         double f64[32];
     };
+    int preempt;                     // a better thread waits for this one's virtual core (kernel32.c)
 } Cpu32;
 
 typedef void (*Fn32)(Cpu32 *c);
 
 void rt32_dispatch(Cpu32 *c);                          // tail-calls the function at c->r[15]
 void rt32_svc(Cpu32 *c, uint32_t n);
+void rt32_preempt(Cpu32 *c);                           // gives the virtual core to the thread that asked for it
 void rt32_trap(Cpu32 *c, uint32_t pc, uint32_t word);  // an instruction the lifter does not know, or UDF
 uint64_t rt32_counter(void);                           // CNTPCT, 19.2 MHz
 void rt32_fpscr_write(Cpu32 *c, uint32_t v);
@@ -181,20 +183,23 @@ A32_INL double u2d(uint64_t u) { double f; memcpy(&f, &u, 8); return f; }
         int lt = a < b, eq = a == b, gt = a > b;                                                             \
         c->FN = lt; c->FZ = eq; c->FC = !lt; c->FV = !(lt | eq | gt);                                        \
     }                                                                                                        \
+    A32_INL T flush_##s(Cpu32 *c, T r) {       /* a denormal is zero under FPSCR.FZ */                       \
+        return UNLIKELY(c->fpscr & FPSCR_FZ) && !(tou(r) & INF2 >> 1) ? tof(tou(r) & ~(~(U)0 >> 1)) : r;     \
+    }                                                                                                        \
     A32_COLD T nannm_##s(Cpu32 *c, T a, T b) {    /* VMAXNM: a number wins over a quiet NaN */               \
-        if (isnan_##s(a) && !issnan_##s(a) && !isnan_##s(b)) return b;                                       \
-        if (isnan_##s(b) && !issnan_##s(b) && !isnan_##s(a)) return a;                                       \
+        if (isnan_##s(a) && !issnan_##s(a) && !isnan_##s(b)) return flush_##s(c, b);                            \
+        if (isnan_##s(b) && !issnan_##s(b) && !isnan_##s(a)) return flush_##s(c, a);                            \
         return nan_##s(c, a, b);                                                                             \
     }                                                                                                        \
     A32_INL T fmaxnm_##s(Cpu32 *c, T a, T b) {                                                               \
         if (UNLIKELY(a != a || b != b)) return nannm_##s(c, a, b);                                           \
         T r = a == b ? tof(tou(a) & tou(b)) : a > b ? a : b;                                                 \
-        return UNLIKELY(c->fpscr & FPSCR_FZ) && !(tou(r) & INF2 >> 1) ? tof(tou(r) & ~(~(U)0 >> 1)) : r;     \
+        return flush_##s(c, r);                                                                              \
     }                                                                                                        \
     A32_INL T fminnm_##s(Cpu32 *c, T a, T b) {                                                               \
         if (UNLIKELY(a != a || b != b)) return nannm_##s(c, a, b);                                           \
         T r = a == b ? tof(tou(a) | tou(b)) : a < b ? a : b;                                                 \
-        return UNLIKELY(c->fpscr & FPSCR_FZ) && !(tou(r) & INF2 >> 1) ? tof(tou(r) & ~(~(U)0 >> 1)) : r;     \
+        return flush_##s(c, r);                                                                              \
     }
 A32_NAN(f, float, uint32_t, f2u, u2f, 0x00400000u, 0xFF000000u, 0x7FC00000u)
 A32_NAN(d, double, uint64_t, d2u, u2d, 0x0008000000000000ull, 0xFFE0000000000000ull, 0x7FF8000000000000ull)

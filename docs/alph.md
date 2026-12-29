@@ -19,25 +19,31 @@ Alph is a static recompilation of *Pikmin 3 Deluxe* (title `0100F4C009322000`, u
 
 | Step | Tool | Result |
 |---|---|---|
-| Load the 32-bit modules, find code | `recomp/a32/image.py`, `discover.py` | 122,970 functions, 1,589 switches, no unexplained unconditional jump |
+| Load the 32-bit modules, find code | `recomp/a32/image.py`, `discover.py` | 122,970 functions, 1,591 switches and computed jumps, no unexplained unconditional one |
 | Lift to C | `recomp/a32/lift.py`, `gen.py` | 99.94 % of instruction sites; the rest are deliberate traps, literal data reached after calls that do not return, and AES/SHA |
 | Compile and link | `tools/build_alph.py` | a native x86-64 exe |
-| Boot | `runtime/a32/boot32.c` | all static constructors, then SDK start-up as far as the first service, `sm:` |
+| Kernel | `runtime/a32/kernel32.c` | guest threads on three virtual cores, mutexes, condition variables, events, address waits, memory |
+| Services | `services32.c`, `fs32.c`, `devices32.c`, `nvn32.c` | host versions of SDK functions, bound by symbol in the dispatch table |
+| Run | `runtime/a32/boot32.c` | SDK start-up, `nnMain`, 12 guest threads, the first files (shaders, fonts, effects, boot image), about 18 frames; then it stops at the audio renderer, which has no host version |
 
-Nothing is drawn yet, and `nnMain` is not reached.
+Nothing is drawn yet: `nvn32.c` answers the game's NVN calls without a GPU. `devices32.c` reports one controller that nobody touches and a 60 Hz display. Save data is written in place, without the console's journal: `CommitSaveData` does nothing, so a crash while saving can leave a half-written save.
+
+Facts about the game the runtime depends on: it asks for a 0x60900000-byte root heap; it goes on without graphics, silently, unless the NVN API version is 53 with a minor of at least 312; it looks for the demo's save, and is told there is none.
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\python -m pip install numpy==2.5.4 capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5 ziglang
 .venv\Scripts\python recomp\a32\gen.py --exefs <dump>\exefs --out generated\pikmin3
 .venv\Scripts\python tools\build_alph.py
-build\pikmin3\alph.exe            # --trace lists the SVCs
+build\pikmin3\alph.exe --romfs <dump>\romfs --seconds 20   # --trace lists the SVCs; ALPH_TRACE_FS=1 the file reads
 ```
 
 Checks, after every change to `recomp/a32` or `runtime/a32/cpu32.h`:
 
 - `tests\a32\insn.py --exefs <dump>\exefs`: the game's instructions against Unicorn from random state, 0 failures. `--coverage` lists what the lifter rejects.
-- `tests\a32\boot.py`: start-up as lifted code against the original in Unicorn, same SVC count and the same memory. Five words differ because they come from the clock.
+- `tests\a32\boot.py`: start-up as lifted code against the original in Unicorn, same SVC count and the same memory. It runs `alph.exe --bare`, without host services, up to the first one the guest asks for. Five words differ because they come from the clock.
+
+- `alph.exe --kernel-test`: the kernel's SVCs from eight contending guest threads, 0 failures.
 
 Known limits of the lifted code: AES and SHA instructions trap; the exclusive monitor is a compare-and-swap (A->B->A goes unnoticed); FPSCR exception flags are not kept.
 
@@ -45,7 +51,7 @@ Known limits of the lifted code: AES and SHA instructions trap; the exclusive mo
 
 Each stage is needed by the ones after it.
 
-1. **Host layer for 32-bit guests.** Threads, synchronisation and virtual cores (`runtime/kernel.c`), then `nn::fs`, `os`, `hid`, `account`, `oe`, `vi`, `time` by symbol. `main` imports 639 functions; 194 are libc and libc++, which the lifted SDK provides itself. Reaches `nnMain` and the first file reads.
+1. **Host layer for 32-bit guests.** Done as far as `nnMain` and the first file reads. `main` imports 639 functions; 194 are libc and libc++, which the lifted SDK provides itself. `nn::socket`, `nifm` and `ssl` beyond "no network" are left out until stage 9.
 2. **Graphics.** The NVN front end with 32-bit objects and arguments over the existing Vulkan back end and shader translator. Reaches the title screen.
 3. **Audio and movies.** `nn::audio` of SDK 8.2, and an H.264 decoder (Media Foundation on Windows; FFmpeg from MSYS2 is GPL and is never linked).
 4. **Playable start to finish at the original 30 fps.** The reference for everything below.

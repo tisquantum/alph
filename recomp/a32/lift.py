@@ -184,6 +184,8 @@ class Lift:
         raise Unsupported('misc')
 
     def mul(self, w):
+        if 15 in (F(w, 16, 4), F(w, 8, 4), F(w, 0, 4)) or F(w, 21, 3) and F(w, 12, 4) == 15:
+            raise Unsupported('multiply with PC')                 # unpredictable: only literal data looks like it
         op, S = F(w, 21, 3), F(w, 20)
         d, a, s, m = F(w, 16, 4), F(w, 12, 4), self.r(F(w, 8, 4)), self.r(w & 15)
         split = f'c->r[{a}] = (uint32_t)v; c->r[{d}] = (uint32_t)(v >> 32);'

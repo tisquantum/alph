@@ -4,7 +4,7 @@ Runs nn::init::Start with every module's static constructors on both sides, up t
 for, and compares the modules' memory. tests/a32/insn.py checks single instructions; this checks what it cannot: control
 flow, calls, switch tables, linking and the image layout.
 
-The SVC answers below repeat runtime/a32/boot32.c. Words that hold time or a host function's address may differ; they
+The SVC answers below repeat runtime/a32/kernel32.c (one thread). Words that hold time or a host function's address may differ; they
 are listed, and the test fails when more than --allow words do.
 
 Usage: boot.py [--gen generated/pikmin3] [--exe build/pikmin3/alph.exe]
@@ -41,7 +41,7 @@ class Guest:
             u.mem_map(base, size)
             u.mem_write(base, (gen / f'{name}.img').read_bytes())
         u.mem_map(STUB, 0x1000)
-        u.mem_map(TLS, 0x1000)
+        u.mem_map(TLS, 0x20000)
         u.mem_map(STACK, STACK_SIZE)
         u.reg_write(ac.UC_ARM_REG_C1_C0_2, u.reg_read(ac.UC_ARM_REG_C1_C0_2) | 0xF << 20)
         u.reg_write(ac.UC_ARM_REG_FPEXC, 1 << 30)
@@ -58,13 +58,13 @@ class Guest:
         words += [0] * (pool + 1 - len(words)) + inits
         u.mem_write(STUB, struct.pack(f'<{len(words)}I', *words))
         u.hook_add(uc.UC_HOOK_INTR, self.svc)
-        self.count, self.stop, self.heap, self.event = 0, None, 0, 0x9001
+        self.count, self.stop, self.heap, self.event = 0, None, 0, 0x8002
 
     def query(self, a):
         r = []
         for _, base, size, text, ro, data, *_ in self.mods:
             r += [(base, base + (text + 0xFFF & ~0xFFF), 3, 5), (base + ro, base + data, 3, 1), (base + data, base + size, 4, 3)]
-        r += [(TLS, TLS + 0x1000, 12, 3), (STACK, STACK + STACK_SIZE, 11, 3)]
+        r += [(TLS, TLS + 0x20000, 12, 3), (STACK, STACK + STACK_SIZE, 11, 3)]
         if self.heap:
             r.append((HEAP, HEAP + self.heap, 5, 3))
         for s, e, state, perm in r:
@@ -99,7 +99,7 @@ class Guest:
             out.update({1: 1, 2: 0})
         elif n == 0x29:
             sub = r[3] << 32 | r[0]
-            v = {0: 7, 1: 0xFFFFFFF000000000, 2: 0, 3: 0, 4: HEAP, 5: 0x60000000, 6: 0x9C000000, 21: 0x9C000000,
+            v = {0: 7, 1: 0xFFFFFFF000000000, 2: 0, 3: 0, 4: HEAP, 5: 0x70000000, 6: 0x76000000, 21: 0x76000000,
                  7: 0x06000000 + self.heap, 22: 0x06000000 + self.heap, 8: 0, 11: 0x9E3779B97F4A7C15 * (sub + 1) % (1 << 64),
                  12: 0x200000, 13: 0xFFE00000, 14: 0x40000000, 15: 0x20000000, 16: 0, 17: 0, 18: 0x0100F4C009322000}.get(r[1])
             out = {0: 0xF001, 1: 0, 2: 0} if v is None else {0: 0, 1: v & 0xFFFFFFFF, 2: v >> 32}
@@ -132,7 +132,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     for old in out.glob('*.mem'):
         old.unlink()
-    r = subprocess.run([str(args.exe), str(args.gen), '--dump', str(out)], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([str(args.exe), str(args.gen), '--bare', '--dump', str(out)], capture_output=True, text=True, timeout=300)
     native = re.search(r'STOP: (.*)', r.stderr)
     count = int(re.search(r'(\d+) SVCs\n?\s*$', r.stderr)[1])
     g = Guest(args.gen)

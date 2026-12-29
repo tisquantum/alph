@@ -16,6 +16,7 @@ extern const int rt32_module_count;
 
 __attribute__((noreturn, format(printf, 1, 2))) void rt32_fatal(const char *fmt, ...);
 __attribute__((format(printf, 1, 2))) void rt32_log(const char *fmt, ...);
+void rt32_backtrace(const Cpu32 *c, int max);                      // return addresses found on the guest stack
 const char *rt32_describe(uint32_t addr, char *buf, size_t n);      // module+offset and the nearest export
 
 // Calls the guest function at addr with up to four arguments; returns R0.
