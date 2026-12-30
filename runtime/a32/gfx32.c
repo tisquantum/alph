@@ -220,6 +220,7 @@ void gfx32_start(const char *gpu) {
     _putenv_s("TOTK_SCENE_UPSCALER", "off");
     _putenv_s("TOTK_DLAA", "0");
     cfg_init();
+    vk_image_keep_mib = 512;
     const char *t = cfg_get("TOTK_TRACE");
     if (t && strstr(t, "gfx")) rt_trace |= RT_TRACE_GFX;
     if (t && strstr(t, "present")) rt_trace |= RT_TRACE_PRESENT;

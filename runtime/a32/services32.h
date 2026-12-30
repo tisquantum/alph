@@ -20,4 +20,7 @@ void devices32_bind(void);
 void nvn32_bind(void);
 uint64_t nvn32_presents(void);       // frames the game has shown
 void nvn32_report(void);
+extern int nvn32_interval;
+void prof32_start(const char *file, uint64_t after_ms);   // prof32.c, --profile
+void prof32_write(void);
 void fs32_bind(const char *romfs, const char *save);

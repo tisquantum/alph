@@ -159,7 +159,9 @@ static void host_release(uint32_t guest, int kind, const void *kept, size_t n) {
     plat_mutex_unlock(&table_lock);
 }
 
+static void report_times(void);
 void nvn32_report(void) {
+    report_times();
     for (int k = 1; k < K_COUNT; k++)
         if (line[k].made) rt32_log("nvn: %-13s %u host objects, %u finalized", kinds[k].name, line[k].made, line[k].count);
     rt32_log("nvn: object table %u KiB", table_used >> 10);
@@ -191,6 +193,8 @@ typedef struct {                                                             // 
     int used;
 } Arrays;
 
+void nvnp_nvnQueueSubmitCommands(Cpu *c);
+static void submit_held(void);
 static uint64_t *pointer_array(Arrays *a, uint32_t n, const char *call) {
     if (n > ARRAY_MAX || a->used == 2) rt32_fatal("nvn: %s with an array of %u", call, n);
     return a->pointers[a->used++];
@@ -229,6 +233,7 @@ static uint64_t shader_array(Arrays *a, uint32_t guest, uint32_t n, uint32_t siz
 #define STACK_PAIR(i) ((uint64_t)arg_stack(c, (i) + 1) << 32 | arg_stack(c, i))
 #define IN(i, value) (h.x[i] = (value))
 #define IN_FLOAT(i) (h.v[i] = c->u32[i])
+#define SUBMIT_HELD() submit_held()
 #define FRESH(kind, a) (uintptr_t)host_new(a, K_##kind)
 #define OBJECT(kind, a) object(a, K_##kind, call)
 #define IS(kind, a) is_live(a, K_##kind)
@@ -291,6 +296,7 @@ static void separate_sampler(Cpu32 *c) { st_u64(c->r[0], (uint64_t)c->r[2] << 20
 // NVNmappingRequest: {pool, padding, int64 physical offset, int64 virtual offset, uint64 size, int storage class}, as on
 // 64 bits but for the pool.
 static void map_virtual(Cpu32 *c) {                                          // (pool, int count, const requests *)
+    submit_held();
     uint32_t n = c->r[1];
     struct { uint64_t pool, rest[4]; } *r = malloc((n + 1) * sizeof *r);
     if (!r) rt32_fatal("nvn: no memory for %u mapping requests", n);
@@ -330,13 +336,82 @@ static void sampler_initialize(Cpu32 *c) {                                   // 
     c->r[0] = 1;
 }
 
+// The game submits about 1,800 command buffers a frame one by one, and each submission costs the back end a queue
+// submission and a wait for its recorder. NVN starts work at a flush, a present or a sync, so submissions are held back
+// and go out as one, before the first call that has to come after them (ORDERED in tools/gen_nvn32.py), or once enough
+// have gathered to keep the GPU busy.
+#define HOLD 256
+static struct { uint64_t queue, handles[HOLD]; int n; } held;
+static PlatMutex held_lock = PLAT_MUTEX_INIT;
+static void lock_held(void) {                                                // its holder may wait for a core: wait without one
+    if (plat_mutex_trylock(&held_lock)) return;
+    int away = kern_core_away();
+    plat_mutex_lock(&held_lock);
+    if (away) {
+        plat_mutex_unlock(&held_lock);
+        kern_core_back(&away);
+        lock_held();
+    }
+}
+static void submit_locked(void) {
+    if (!__atomic_load_n(&held.n, __ATOMIC_RELAXED)) return;
+    Cpu h;
+    h.x[0] = held.queue;
+    h.x[1] = (uint64_t)held.n;
+    h.x[2] = (uintptr_t)held.handles;
+    nvnp_nvnQueueSubmitCommands(&h);
+    __atomic_store_n(&held.n, 0, __ATOMIC_RELEASE);
+}
+static void submit_held(void) {
+    if (!__atomic_load_n(&held.n, __ATOMIC_ACQUIRE)) return;
+    lock_held();
+    submit_locked();
+    plat_mutex_unlock(&held_lock);
+}
+static void submit(Cpu32 *c) {                                               // (queue, int count, const handles *)
+    uint64_t queue = object(c->r[0], K_queue, "nvnQueueSubmitCommands");
+    lock_held();
+    if (held.queue != queue) submit_locked();
+    held.queue = queue;
+    for (uint32_t i = 0; i < c->r[1]; i++) {
+        if (held.n == HOLD) submit_locked();
+        held.handles[held.n] = ld_u64(c->r[2] + 8 * i);
+        __atomic_store_n(&held.n, held.n + 1, __ATOMIC_RELEASE);
+    }
+    plat_mutex_unlock(&held_lock);
+}
+
 static void nothing(Cpu32 *c) { (void)c; }
 
-static uint64_t presents;
+static uint64_t presents, first_ns, last_ns, worst_ns;
 uint64_t nvn32_presents(void) { return __atomic_load_n(&presents, __ATOMIC_RELAXED); }
+
+int nvn32_interval = -1;                                                     // --interval N: display refreshes per frame
+static void present_interval(Cpu32 *c) {                                     // (window, int refreshes)
+    rt32_log("nvn: the game asks for %u display refreshes per frame%s", c->r[1], nvn32_interval < 0 ? "" : " (overridden)");
+    if (nvn32_interval >= 0) c->r[1] = (uint32_t)nvn32_interval;
+    to_nvnWindowSetPresentInterval(c);
+}
+static void present_interval_builder(Cpu32 *c) {                             // (builder, int refreshes)
+    if (nvn32_interval >= 0) c->r[1] = (uint32_t)nvn32_interval;
+    to_nvnWindowBuilderSetPresentInterval(c);
+}
+#define SETTLED 300                                                          // frames until loading is over
+static void frame_times(uint64_t n) {
+    uint64_t now = plat_now_ns();
+    if (n == SETTLED) first_ns = now, worst_ns = 0;
+    else if (n > SETTLED && now - last_ns > worst_ns) worst_ns = now - last_ns;
+    last_ns = now;
+}
+static void report_times(void) {
+    uint64_t n = nvn32_presents();
+    if (n > SETTLED && last_ns > first_ns)
+        rt32_log("frames %d to %llu: %.1f per second, the slowest took %.1f ms", SETTLED, (unsigned long long)n,
+                 (double)(n - SETTLED) * 1e9 / (double)(last_ns - first_ns), (double)worst_ns / 1e6);
+}
 static void present(Cpu32 *c) {
     to_nvnQueuePresentTexture(c);
-    __atomic_add_fetch(&presents, 1, __ATOMIC_RELAXED);
+    frame_times(__atomic_add_fetch(&presents, 1, __ATOMIC_RELAXED));
 }
 
 // ---- names to functions
@@ -347,8 +422,9 @@ static void bootstrap(Cpu32 *c) { c->r[0] = proc(guest_str(c->r[0])); }      // 
 static const struct { const char *name; Fn32 fn; } own[] = {
     {"nvnDeviceGetProcAddress", get_proc}, {"nvnDeviceGetInteger", device_integer},
     {"nvnDeviceGetSeparateTextureHandle", separate_texture}, {"nvnDeviceGetSeparateSamplerHandle", separate_sampler},
-    {"nvnQueuePresentTexture", present}, {"nvnMemoryPoolMapVirtual", map_virtual},
-    {"nvnSamplerInitialize", sampler_initialize}, {"nvnSamplerFinalize", nothing},
+    {"nvnWindowSetPresentInterval", present_interval},
+    {"nvnWindowBuilderSetPresentInterval", present_interval_builder}, {"nvnQueuePresentTexture", present}, {"nvnMemoryPoolMapVirtual", map_virtual},
+    {"nvnQueueSubmitCommands", submit}, {"nvnSamplerInitialize", sampler_initialize}, {"nvnSamplerFinalize", nothing},
 };
 #undef ADAPTER
 #define ADAPTER(name, ...) {#name, to_##name},

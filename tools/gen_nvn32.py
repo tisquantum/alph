@@ -70,10 +70,18 @@ def object_kind(t):
     return m[1] if m and m[1] in OBJECTS else None
 
 
+# Calls that see or change what submitted commands work on. The submissions held back so far go to the front end before
+# them (nvn32.c submit), so both reach it in the game's order.
+ORDERED = re.compile(r'nvn(Queue(?!Get|SubmitCommands)|Sync|Window|Event(?!Builder)|Device(Finalize|Set)|TexturePool|SamplerPool|Program|'
+                     r'MemoryPool(Initialize|Finalize|Invalidate)|Texture(Initialize|Finalize|Read|Write|Flush|Invalidate))')
+
+
 def adapter(name, result, args):
     """The C statements of one adapter, or None for a call whose arguments have no translation here."""
     reg, stack, x, s, before, after, count = 0, 0, 0, 0, [], [], None
     fresh = re.search(r'(Initialize|SetDefaults|SetDevice)$', name)
+    if ORDERED.match(name):
+        before.append('SUBMIT_HELD();')
     for i, t in enumerate(args):
         if t == 'float':
             before.append(f'IN_FLOAT({s});')

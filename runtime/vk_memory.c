@@ -4627,6 +4627,68 @@ static void retire(VkCtx *c, int wait_all) {
     ninflight -= k;
 }
 
+// ---- dropped texture images kept for the next request (vk_image_keep_mib)
+// Pikmin 3 Deluxe lays about 35 short-lived render targets over the same storage every frame. Each new descriptor there
+// replaces the image before it, and the driver wants a memory allocation of its own for every render target: the
+// allocations and frees took 40 % of the game's render thread. The image a new texture gets this way is one the GPU has
+// finished with, in an undefined state, as a new one would be.
+#define KEEP_IMAGES 256
+#define KEEP_IMAGE_MS 5000u
+uint32_t vk_image_keep_mib;
+typedef struct { VkImageCreateInfo ci; } ImageInfo;                          // the allocation's user data
+static struct { ImageInfo *info; VkImage img; VmaAllocation alloc; uint64_t size, ms; } kept[KEEP_IMAGES];   // oldest first
+static int nkept;
+static uint64_t kept_bytes;
+static PlatMutex kept_lock = PLAT_MUTEX_INIT;
+
+static void kept_remove(int i) {
+    kept_bytes -= kept[i].size;
+    memmove(kept + i, kept + i + 1, (size_t)(--nkept - i) * sizeof *kept);
+}
+static void kept_trim(VkCtx *c, uint64_t bytes, int n, uint64_t before_ms) {
+    while (nkept && (kept_bytes > bytes || nkept > n || kept[0].ms < before_ms)) {
+        free(kept[0].info);
+        vmaDestroyImage(c->vma, kept[0].img, kept[0].alloc);
+        kept_remove(0);
+    }
+}
+static int same_image(const VkImageCreateInfo *a, const VkImageCreateInfo *b) {
+    return a->flags == b->flags && a->imageType == b->imageType && a->format == b->format &&
+           a->extent.width == b->extent.width && a->extent.height == b->extent.height &&
+           a->extent.depth == b->extent.depth && a->mipLevels == b->mipLevels && a->arrayLayers == b->arrayLayers &&
+           a->samples == b->samples && a->tiling == b->tiling && a->usage == b->usage;
+}
+static int kept_take(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc) {
+    plat_mutex_lock(&kept_lock);
+    int i = nkept - 1;
+    while (i >= 0 && !same_image(&kept[i].info->ci, ci)) i--;
+    if (i >= 0) {
+        *img = kept[i].img, *alloc = kept[i].alloc;
+        kept_remove(i);
+    }
+    plat_mutex_unlock(&kept_lock);
+    return i >= 0;
+}
+static int keep_image(VkCtx *c, VkImage img, VmaAllocation alloc) {          // 0: the caller destroys it
+    if (!vk_image_keep_mib) return 0;
+    VmaAllocationInfo ai;
+    vmaGetAllocationInfo(c->vma, alloc, &ai);
+    if (!ai.pUserData) return 0;
+    uint64_t now = plat_now_ns() / 1000000;
+    plat_mutex_lock(&kept_lock);
+    kept_trim(c, (uint64_t)vk_image_keep_mib << 20, KEEP_IMAGES - 1, now > KEEP_IMAGE_MS ? now - KEEP_IMAGE_MS : 0);
+    kept[nkept].info = ai.pUserData, kept[nkept].img = img, kept[nkept].alloc = alloc;
+    kept[nkept].size = ai.size, kept[nkept].ms = now;
+    nkept++, kept_bytes += ai.size;
+    plat_mutex_unlock(&kept_lock);
+    return 1;
+}
+static void kept_drop_all(VkCtx *c) {
+    plat_mutex_lock(&kept_lock);
+    kept_trim(c, 0, 0, UINT64_MAX);
+    plat_mutex_unlock(&kept_lock);
+}
+
 // One deferred object whose users the GPU has finished: tl is the timeline value the GPU had reached when it was taken.
 static void dead_destroy(VkCtx *c, const Dead *d, uint64_t tl) {
     if (d->kind == DEAD_HOST) {
@@ -4637,7 +4699,10 @@ static void dead_destroy(VkCtx *c, const Dead *d, uint64_t tl) {
                      d->tl, tl);
     switch (d->kind) {
     case DEAD_IMAGE: vkDestroyImage(c->device, (VkImage)(uintptr_t)d->handle, NULL); break;
-    case DEAD_IMAGE_VMA: vmaDestroyImage(c->vma, (VkImage)(uintptr_t)d->handle, d->alloc); break;
+    case DEAD_IMAGE_VMA:
+        if (!keep_image(c, (VkImage)(uintptr_t)d->handle, d->alloc))
+            vmaDestroyImage(c->vma, (VkImage)(uintptr_t)d->handle, d->alloc);
+        break;
     case DEAD_VIEW: vkDestroyImageView(c->device, (VkImageView)(uintptr_t)d->handle, NULL); break;
     case DEAD_BUFFER_VMA: vmaDestroyBuffer(c->vma, (VkBuffer)(uintptr_t)d->handle, d->alloc); break;
     }
@@ -4928,6 +4993,7 @@ static uint64_t tex_pool_free_bytes(void) {
 
 VkResult vk_texture_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc) {
     VkCtx *c = vk_ctx();
+    if (vk_image_keep_mib && !ci->pNext && kept_take(ci, img, alloc)) return VK_SUCCESS;
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     if (!__atomic_load_n(&tex_pool_tried, __ATOMIC_ACQUIRE)) tex_pool_init(c, ci);
     if (tex_pool) {
@@ -4940,7 +5006,13 @@ VkResult vk_texture_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocati
         else if (mr.memoryRequirements.memoryTypeBits >> tex_type & 1)
             ai = (VmaAllocationCreateInfo){.usage = VMA_MEMORY_USAGE_UNKNOWN, .pool = tex_pool};   // the pool's type
     }
-    return vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
+    VkResult r = vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
+    ImageInfo *info = r == VK_SUCCESS && vk_image_keep_mib && !ci->pNext ? malloc(sizeof *info) : NULL;
+    if (info) {
+        info->ci = *ci;
+        vmaSetAllocationUserData(c->vma, *alloc, info);
+    }
+    return r;
 }
 
 // Fallback texture allocation when the texture pool and a retry after vk_oom_release() are still out of memory:
@@ -5189,6 +5261,7 @@ void vk_oom_release(void) {
     rt_oom_request();
     vk_headroom_release();
     vk_mem_collect();
+    if (vk_ctx()) kept_drop_all(vk_ctx());
 }
 
 void vk_mem_stats(VkMemStats *s) {
@@ -5221,6 +5294,7 @@ void vk_mem_shutdown(void) {
     tl_noted = 0;
     for (int i = 0; i < ndead; i++) dead[i].seq = 0, dead[i].tl = 0;   // the device is idle
     collect_locked(c);
+    kept_drop_all(c);
     tl_noted = keep;
     for (int i = 0; i < nspare; i++) {
         vkDestroyFence(c->device, spare[i].fence, NULL);

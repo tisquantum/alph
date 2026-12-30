@@ -533,6 +533,9 @@ void vk_defer_free(void *p);
 VkResult vk_scratch_buffer(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc);
 // A game texture's image with memory of its own: the texture pool, or a dedicated allocation (vk_memory.c).
 VkResult vk_texture_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc);
+// How many MiB of such images, dropped and done with by the GPU, wait for a request with the same create info instead of
+// being destroyed. 0 (the default): none.
+extern uint32_t vk_image_keep_mib;
 // Fallback texture allocation when vk_texture_image and a retry after vk_oom_release() are still out of memory:
 // first bypasses the 64 MiB texture pool (AUTO_PREFER_DEVICE), then falls back to AUTO_PREFER_HOST (vk_memory.c).
 VkResult vk_texture_image_fallback(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc, int *in_host);

@@ -79,6 +79,7 @@ void rt32_fatal(const char *fmt, ...) {
         rt32_log("  lr  %s", rt32_describe(c->r[14], b, sizeof b));
         rt32_backtrace(c, 14);
     }
+    prof32_write();
     kern32_report();
     nvn32_report();
     rt32_log("%llu frames shown", (unsigned long long)nvn32_presents());
@@ -274,6 +275,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--save") && i + 1 < argc) save = argv[++i];
         else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = strtoull(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--interval") && i + 1 < argc) nvn32_interval = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--profile") && i + 1 < argc) prof32_start(argv[++i], 15000);
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) limit = 1000 * (DWORD)atoi(argv[++i]);
         else dir = argv[i];

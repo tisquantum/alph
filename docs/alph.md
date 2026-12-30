@@ -28,7 +28,7 @@ Alph is a static recompilation of *Pikmin 3 Deluxe* (title `0100F4C009322000`, u
 | Audio | `audio32.c` | the game's SDK talks to the repository's `audren:u`; the mixer is silent |
 | Run | `runtime/a32/boot32.c` | the title screen, animated; it waits there for L+R |
 
-The title screen runs at about 8 frames per second on an RTX 5070 Ti: the game sends each of its roughly 1,500 draws per frame in a command buffer and a submission of its own. Nothing past the title screen has been seen, because `devices32.c` reports one controller that nobody touches; it also reports a 60 Hz display. Save data is written in place, without the console's journal: `CommitSaveData` does nothing, so a crash while saving can leave a half-written save.
+The title screen holds the game's own 30 frames per second, and 60 with `--interval 1` (measured on an RTX 5070 Ti). Two things the game does every frame are handled for that: it submits about 1,800 command buffers one by one, which `nvn32.c` holds back and submits together (`submit`); and it lays about 35 short-lived render targets over the same storage, whose images `vk_memory.c` keeps for the next request (`vk_image_keep_mib`, off for TotK). At 60 the game runs too fast: the title screen gives way to the opening movie after about 4,100 frames at either rate. A run left alone stops there, because the movie needs `audout:u` (stage 3). Nothing past the title screen has been seen, because `devices32.c` reports one controller that nobody touches; it also reports a 60 Hz display. Save data is written in place, without the console's journal: `CommitSaveData` does nothing, so a crash while saving can leave a half-written save.
 
 Facts about the game the runtime depends on: it asks for a 0x60900000-byte root heap; it goes on without graphics, silently, unless the NVN API version is 53 with a minor of at least 312; it looks for the demo's save, and is told there is none; it never sets the NVN depth mode and relies on the default, near = -w; it sets up textures and samplers in temporaries, copies the objects and finalizes the temporaries.
 
@@ -40,7 +40,7 @@ python -m venv .venv
 build\pikmin3\alph.exe --romfs <dump>\romfs --seconds 20   # --trace lists the SVCs; ALPH_TRACE_FS=1 the file reads
 ```
 
-`--frames N` ends the run after N frames, `--shot FILE.png` saves the last of them, `--gpu null` runs without Vulkan. The renderer's `TOTK_DUMP` frame dump works as in [agents/running.md](agents/running.md).
+`--frames N` ends the run after N frames, `--shot FILE.png` saves the last of them, `--gpu null` runs without Vulkan. `--interval N` shows a frame every N refreshes of a 60 Hz display instead of the 2 the game asks for. A run of more than 300 frames reports its frame rate and slowest frame. `--profile FILE` samples every thread from second 15 on; `tools\alph_profile.py FILE` prints where they run or wait. The renderer's `TOTK_DUMP` frame dump works as in [agents/running.md](agents/running.md).
 
 Checks, after every change to `recomp/a32` or `runtime/a32/cpu32.h`:
 
@@ -56,7 +56,7 @@ Known limits of the lifted code: AES and SHA instructions trap; the exclusive mo
 Each stage is needed by the ones after it.
 
 1. **Host layer for 32-bit guests.** Done as far as the title screen needs. `main` imports 639 functions; 194 are libc and libc++, which the lifted SDK provides itself. `nn::socket`, `nifm` and `ssl` beyond "no network" are left out until stage 9.
-2. **Graphics.** The NVN front end with 32-bit objects and arguments over the existing Vulkan back end and shader translator. Reaches the title screen; the frame rate is open.
+2. **Graphics.** The NVN front end with 32-bit objects and arguments over the existing Vulkan back end and shader translator. Reaches the title screen at full speed.
 3. **Audio and movies.** `nn::audio` of SDK 8.2, and an H.264 decoder (Media Foundation on Windows; FFmpeg from MSYS2 is GPL and is never linked).
 4. **Playable start to finish at the original 30 fps.** The reference for everything below.
 5. **Shader pre-compilation.** Enumerate the BFSHA variations at install, translate them and build the pipelines, as the TotK port does with its list.
@@ -67,12 +67,11 @@ Each stage is needed by the ones after it.
 
 ### Frame rate and online play are one design
 
-The game's rules run at a fixed rate. Two ways to draw more frames:
+More frames mean more steps of the game itself: each frame shown is a step that was simulated and drawn. Generated frames and frames interpolated between two steps are both ruled out.
 
-- change the time step: every timer and physics constant that assumes the old step has to be found and fixed, and two machines at different frame rates compute different games;
-- keep the simulation at its own rate and draw interpolated camera, actor and bone transforms between two steps: real rendered frames at any rate, with the same rules on every machine.
+So the time step has to change. The game was made for 30 steps a second, and every timer, animation, physics constant and per-step random draw that assumes that has to be found and scaled. At least one timer counts frames (the wait before the opening movie). How much of the game has a time step of its own is not known yet; finding out is the first task of stage 8.
 
-Alph takes the second one, because online play depends on it.
+Online play adds a rule: two machines stepping at different rates compute different games. In a session both use one agreed step rate, which the slower machine has to hold. Offline the rate is free.
 
 Online co-op runs the split-screen game on both machines, each drawing only its own player's view at full screen. The machines exchange controller input for each simulation step, not world state (lockstep with input delay). This fits a game with about a hundred Pikmin plus enemies, whose state is large but whose input is small. It needs:
 
