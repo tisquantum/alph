@@ -4,7 +4,7 @@ Alph is a static recompilation of *Pikmin 3 Deluxe* (title `0100F4C009322000`, u
 
 ## The game is 32-bit
 
-`main.npdm` has the 64-bit flag off, every relocation is an `R_ARM_*` type, and the code is ARMv7/ARMv8 A32 with no Thumb. Everything here that reads or runs ARM64 code cannot be used for it: `recomp/*.py`, `runtime/cpu.h`, `runtime/simd.h`, `tests/diff`. The host functions in `runtime/` read arguments from 64-bit registers and lay structures out with 8-byte pointers, so they need a 32-bit calling layer before the game can use them.
+`main.npdm` has the 64-bit flag off, every relocation is an `R_ARM_*` type, and the code is ARMv7/ARMv8 A32 with no Thumb. Everything here that reads or runs ARM64 code cannot be used for it: `recomp/*.py`, `runtime/cpu.h`, `runtime/simd.h`, `tests/diff`. The host functions in `runtime/` read arguments from 64-bit registers and lay structures out with 8-byte pointers, so the game reaches them through a 32-bit calling layer (`runtime/a32/nvn32.c` for NVN).
 
 | | TotK 1.4.3 | Pikmin 3 Deluxe |
 |---|---|---|
@@ -23,20 +23,24 @@ Alph is a static recompilation of *Pikmin 3 Deluxe* (title `0100F4C009322000`, u
 | Lift to C | `recomp/a32/lift.py`, `gen.py` | 99.94 % of instruction sites; the rest are deliberate traps, literal data reached after calls that do not return, and AES/SHA |
 | Compile and link | `tools/build_alph.py` | a native x86-64 exe |
 | Kernel | `runtime/a32/kernel32.c` | guest threads on three virtual cores, mutexes, condition variables, events, address waits, memory |
-| Services | `services32.c`, `fs32.c`, `devices32.c`, `nvn32.c` | host versions of SDK functions, bound by symbol in the dispatch table |
-| Run | `runtime/a32/boot32.c` | SDK start-up, `nnMain`, 12 guest threads, the first files (shaders, fonts, effects, boot image), about 18 frames; then it stops at the audio renderer, which has no host version |
+| Services | `services32.c`, `fs32.c`, `devices32.c` | host versions of SDK functions, bound by symbol in the dispatch table |
+| Graphics | `nvn32.c`, `gfx32.c`, `tools/gen_nvn32.py` | the game's NVN calls go to the front end and Vulkan back end TotK uses, with its shader translator |
+| Audio | `audio32.c` | the game's SDK talks to the repository's `audren:u`; the mixer is silent |
+| Run | `runtime/a32/boot32.c` | the title screen, animated; it waits there for L+R |
 
-Nothing is drawn yet: `nvn32.c` answers the game's NVN calls without a GPU. `devices32.c` reports one controller that nobody touches and a 60 Hz display. Save data is written in place, without the console's journal: `CommitSaveData` does nothing, so a crash while saving can leave a half-written save.
+The title screen runs at about 8 frames per second on an RTX 5070 Ti: the game sends each of its roughly 1,500 draws per frame in a command buffer and a submission of its own. Nothing past the title screen has been seen, because `devices32.c` reports one controller that nobody touches; it also reports a 60 Hz display. Save data is written in place, without the console's journal: `CommitSaveData` does nothing, so a crash while saving can leave a half-written save.
 
-Facts about the game the runtime depends on: it asks for a 0x60900000-byte root heap; it goes on without graphics, silently, unless the NVN API version is 53 with a minor of at least 312; it looks for the demo's save, and is told there is none.
+Facts about the game the runtime depends on: it asks for a 0x60900000-byte root heap; it goes on without graphics, silently, unless the NVN API version is 53 with a minor of at least 312; it looks for the demo's save, and is told there is none; it never sets the NVN depth mode and relies on the default, near = -w; it sets up textures and samplers in temporaries, copies the objects and finalizes the temporaries.
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\python -m pip install numpy==2.5.4 capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5 ziglang
 .venv\Scripts\python recomp\a32\gen.py --exefs <dump>\exefs --out generated\pikmin3
-.venv\Scripts\python tools\build_alph.py
+.venv\Scripts\python tools\build_alph.py --xlate              # --xlate once: the shader translator, needs the .NET 10 SDK
 build\pikmin3\alph.exe --romfs <dump>\romfs --seconds 20   # --trace lists the SVCs; ALPH_TRACE_FS=1 the file reads
 ```
+
+`--frames N` ends the run after N frames, `--shot FILE.png` saves the last of them, `--gpu null` runs without Vulkan. The renderer's `TOTK_DUMP` frame dump works as in [agents/running.md](agents/running.md).
 
 Checks, after every change to `recomp/a32` or `runtime/a32/cpu32.h`:
 
@@ -51,8 +55,8 @@ Known limits of the lifted code: AES and SHA instructions trap; the exclusive mo
 
 Each stage is needed by the ones after it.
 
-1. **Host layer for 32-bit guests.** Done as far as `nnMain` and the first file reads. `main` imports 639 functions; 194 are libc and libc++, which the lifted SDK provides itself. `nn::socket`, `nifm` and `ssl` beyond "no network" are left out until stage 9.
-2. **Graphics.** The NVN front end with 32-bit objects and arguments over the existing Vulkan back end and shader translator. Reaches the title screen.
+1. **Host layer for 32-bit guests.** Done as far as the title screen needs. `main` imports 639 functions; 194 are libc and libc++, which the lifted SDK provides itself. `nn::socket`, `nifm` and `ssl` beyond "no network" are left out until stage 9.
+2. **Graphics.** The NVN front end with 32-bit objects and arguments over the existing Vulkan back end and shader translator. Reaches the title screen; the frame rate is open.
 3. **Audio and movies.** `nn::audio` of SDK 8.2, and an H.264 decoder (Media Foundation on Windows; FFmpeg from MSYS2 is GPL and is never linked).
 4. **Playable start to finish at the original 30 fps.** The reference for everything below.
 5. **Shader pre-compilation.** Enumerate the BFSHA variations at install, translate them and build the pipelines, as the TotK port does with its list.

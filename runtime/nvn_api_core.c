@@ -207,6 +207,8 @@ NVN_API(nvnDeviceInitialize) {
     memset(o, 0, sizeof *o);
     o->magic = DEV_MAGIC;
     o->flags = b->flags;
+    // The depth mode of a new device is near = -w; Pikmin 3 Deluxe relies on it and never calls SetDepthMode.
+    __atomic_store_n(&depth_minus_w, 1, __ATOMIC_RELAXED);
     NVN_LOG("DeviceInitialize %p flags %#x, back end %s", (void *)o, o->flags, gfx_backend()->name);
     ret_x(c, 1);
 }

@@ -63,6 +63,8 @@ A32_MEM(u64, uint64_t)
 
 #define A32_FENCE() __atomic_thread_fence(__ATOMIC_SEQ_CST)
 
+#ifndef CPU32_STATE_ONLY               // code that touches the state without computing on it needs no more than the above
+
 // ---- integer ----
 A32_INL uint32_t addc(Cpu32 *c, uint32_t a, uint32_t b, uint32_t ci) {   // a + b + ci with NZCV
     uint64_t w = (uint64_t)a + b + ci;
@@ -352,3 +354,5 @@ A32_INL int64_t nshl_s(int64_t v, int8_t n, int bits, int round) {
     for (int i = 0; i < 8; i++) { uint8_t k = c->u8[(M) + i];                                                \
         r_[i] = k < (len) * 8 ? c->u8[(N_) + k] : (ext) ? c->u8[(D) + i] : 0; }                              \
     memcpy(&c->u8[D], r_, 8); } while (0)
+
+#endif

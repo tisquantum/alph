@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "gfx32.h"
 #include "kernel32.h"
 
 enum { R_BAD_HANDLE = 0xE401, R_TIMEOUT = 0xEA01, R_CANCELLED = 0xEC01, R_INVALID_ENUM = 0xF001, R_BUSY = 0xFA01,
@@ -42,8 +43,8 @@ struct Thread {
     Thread *next;
 };
 
-enum { O_FREE, O_THREAD, O_EVENT };
-typedef struct { int type, signaled, writable; Thread *thread; uint32_t peer; } Object;   // peer: the readable end
+enum { O_FREE, O_THREAD, O_EVENT, O_IPC };
+typedef struct { int type, signaled, writable; Thread *thread; uint32_t peer; int kind; void *ipc; } Object;   // peer: the readable end
 
 static PlatMutex G = PLAT_MUTEX_INIT;
 static Object obj[MAX_OBJ];
@@ -52,7 +53,7 @@ static uint64_t next_seq, next_id = 1;
 static uint8_t tls_used[MAX_TLS];
 static __thread Thread *self;
 static uint64_t svc_count;
-int rt32_trace_svc;
+int rt32_trace_svc, kern32_no_services;
 
 uint64_t kern32_svc_count(void) { return svc_count; }
 Cpu32 *kern32_cpu(void) { return self ? &self->cpu : NULL; }
@@ -250,6 +251,42 @@ void kern32_event_signal(uint32_t h) {
     if (o) event_signal(o);
     plat_mutex_unlock(&G);
 }
+
+uint32_t kern32_event_readable(uint32_t h) {
+    plat_mutex_lock(&G);
+    Object *o = handle_get(h, O_EVENT);
+    uint32_t r = o ? o->peer : 0;
+    plat_mutex_unlock(&G);
+    return r;
+}
+
+// ---- objects of ipc.c
+uint32_t kern32_object_new(int kind, void *object) {
+    plat_mutex_lock(&G);
+    uint32_t h = handle_new(O_IPC);
+    handle_get(h, O_IPC)->kind = kind;
+    handle_get(h, O_IPC)->ipc = object;
+    plat_mutex_unlock(&G);
+    return h;
+}
+
+void *kern32_object_get(uint32_t h, int kind) {
+    plat_mutex_lock(&G);
+    Object *o = handle_get(h, O_IPC);
+    void *object = o && o->kind == kind ? o->ipc : NULL;
+    plat_mutex_unlock(&G);
+    return object;
+}
+
+static uint32_t close_handle(uint32_t h) {                 // not holding G: an IPC object's end may call the kernel
+    plat_mutex_lock(&G);
+    Object *o = handle_get(h, 0), was = o ? *o : (Object){0};
+    if (o) o->type = O_FREE;
+    plat_mutex_unlock(&G);
+    if (was.type == O_IPC) ipc_handle_closed(was.kind, was.ipc);
+    return o ? 0 : R_BAD_HANDLE;
+}
+void kern32_close(uint32_t h) { close_handle(h); }
 
 // ---- threads
 static Thread *thread_new(uint32_t entry, uint32_t arg, uint32_t sp, int prio, int core) {
@@ -555,11 +592,6 @@ static void svc_locked(Thread *t, Cpu32 *c, uint32_t n) {
         if (e && n == 0x17 && !e->signaled) r[0] = R_BUSY;
         if (e) e->signaled = 0;
         return;
-    case 0x16:                                             // CloseHandle
-        e = handle_get(r[0], 0);
-        r[0] = e ? 0 : R_BAD_HANDLE;
-        if (e) e->type = O_FREE;
-        return;
     case 0x18: wait_sync(t, c); return;
     case 0x19:                                             // CancelSynchronization
         o = thread_of(r[0]);
@@ -607,6 +639,7 @@ static void svc_locked(Thread *t, Cpu32 *c, uint32_t n) {
         r[2] = 0;
         return;
     case 0x29: get_info(c); return;
+    case 0x5D: case 0x5E: case 0x5F: r[0] = 0; return;     // Invalidate, Store, FlushProcessDataCache: one memory here
     case 0x34: r[0] = wait_address(t, c); return;
     case 0x35: r[0] = signal_address(r[0], r[1], (int32_t)r[2], (int32_t)r[3]); return;
     default: rt32_fatal("SVC %#x (%x %x %x %x) is not implemented", n, r[0], r[1], r[2], r[3]);
@@ -622,7 +655,12 @@ void rt32_svc(Cpu32 *c, uint32_t n) {
     switch (n) {                                           // these need no lock, or must not hold it
     case 0x07: rt32_fatal("the guest exited (ExitProcess)");
     case 0x0A: plat_jmp_go(&t->exit_jmp);                  // ExitThread
-    case 0x1F: rt32_fatal("ConnectToNamedPort(\"%.12s\"): the guest asked for an OS service", (const char *)(uintptr_t)c->r[1]);
+    case 0x16: c->r[0] = close_handle(c->r[0]); return;
+    case 0x15: case 0x1F: case 0x21: case 0x22:            // CreateTransferMemory, ConnectToNamedPort, SendSyncRequest
+        if (n == 0x1F && kern32_no_services)
+            rt32_fatal("ConnectToNamedPort(\"%.12s\"): the guest asked for an OS service", (const char *)(uintptr_t)c->r[1]);
+        ipc32_svc(c->r, n, c->tls_ro);
+        return;
     case 0x26:                                             // Break(reason, info, size); bit 31: only a notification
         if (c->r[0] >> 31) { c->r[0] = 0; return; }
         rt32_fatal("guest called svcBreak(%#x, %#x, %#x)", c->r[0], c->r[1], c->r[2]);

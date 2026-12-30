@@ -19,4 +19,5 @@ void services32_bind(void);
 void devices32_bind(void);
 void nvn32_bind(void);
 uint64_t nvn32_presents(void);       // frames the game has shown
+void nvn32_report(void);
 void fs32_bind(const char *romfs, const char *save);

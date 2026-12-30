@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <windows.h>
 
+#include "gfx32.h"
 #include "layout.h"
 #include "services32.h"
 
@@ -79,6 +80,7 @@ void rt32_fatal(const char *fmt, ...) {
         rt32_backtrace(c, 14);
     }
     kern32_report();
+    nvn32_report();
     rt32_log("%llu frames shown", (unsigned long long)nvn32_presents());
     rt32_log("%llu SVCs", (unsigned long long)kern32_svc_count());
     finish();
@@ -259,21 +261,26 @@ static DWORD WINAPI main_thread(void *arg) {
 }
 
 int main(int argc, char **argv) {
-    const char *dir = "generated/pikmin3", *romfs = NULL, *save = "build/pikmin3/save";
+    const char *dir = "generated/pikmin3", *romfs = NULL, *save = "build/pikmin3/save", *gpu = NULL, *shot = NULL;
+    uint64_t frames = 0;
     int test = 0, bare = 0;                     // --bare: no host services, so the run ends at the first one the guest asks for
     DWORD limit = INFINITE;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace")) rt32_trace_svc = 1;
-        else if (!strcmp(argv[i], "--bare")) bare = 1;
+        else if (!strcmp(argv[i], "--bare")) bare = kern32_no_services = 1;
         else if (!strcmp(argv[i], "--kernel-test")) test = 1;
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump_dir = argv[++i];
         else if (!strcmp(argv[i], "--romfs") && i + 1 < argc) romfs = argv[++i];
         else if (!strcmp(argv[i], "--save") && i + 1 < argc) save = argv[++i];
+        else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu = argv[++i];
+        else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = strtoull(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) limit = 1000 * (DWORD)atoi(argv[++i]);
         else dir = argv[i];
     }
     if (!test && !bare && !romfs) {
-        fputs("usage: alph --romfs DIR [--save DIR] [--seconds N] [--trace] [--bare] [--kernel-test] [--dump DIR] [generated dir]\n", stderr);
+        fputs("usage: alph --romfs DIR [--save DIR] [--gpu null] [--frames N [--shot FILE.png]] [--seconds N] [--trace]\n"
+              "            [--bare] [--kernel-test] [--dump DIR] [generated dir]\n", stderr);
         return 2;
     }
     plat_timer_1ms();
@@ -281,7 +288,7 @@ int main(int argc, char **argv) {
     load_images(dir);
     map(TLS_ADDR, TLS_REGION_SIZE, MEM_RESERVE | MEM_COMMIT);
     map(STACK_ADDR, STACK_SIZE, MEM_RESERVE | MEM_COMMIT);
-    if (!plat_mem_reserve(STACK_REGION, STACK_REGION_SIZE, 0) || !plat_mem_reserve(HEAP_ADDR, HEAP_MAX, 0))
+    if (!plat_mem_reserve(STACK_REGION, STACK_REGION_SIZE, 0) || !plat_mem_reserve(HEAP_ADDR, HEAP_MAX, 1))
         rt32_fatal("the guest's stack or heap addresses are taken");
     AddVectoredExceptionHandler(1, on_fault);
     if (test) return kernel32_test();
@@ -289,6 +296,8 @@ int main(int argc, char **argv) {
         services32_bind();
         devices32_bind();
         nvn32_bind();
+        gfx32_start(gpu);
+        gfx32_shot(shot, frames);
         fs32_bind(romfs, save);
     }
     HANDLE t = CreateThread(NULL, 64u << 20, main_thread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);

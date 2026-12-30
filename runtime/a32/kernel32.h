@@ -18,6 +18,7 @@
 #define MEMORY_FIXED 0x06000000ull    // code, stacks and thread-local storage counted as used
 
 extern int rt32_trace_svc;
+extern int kern32_no_services;         // a connection to an OS service ends the run
 
 void kern32_run_main(void (*fn)(Cpu32 *c), uint32_t sp);   // fn becomes the guest's main thread; returns when it ends
 uint32_t kern32_main_handle(void);
@@ -33,3 +34,7 @@ void kern32_back(void);
 
 void kern32_event_new(uint32_t *writable, uint32_t *readable);
 void kern32_event_signal(uint32_t handle);                 // from any thread
+uint32_t kern32_event_readable(uint32_t writable);
+uint32_t kern32_object_new(int kind, void *object);        // gfx32.h describes these
+void *kern32_object_get(uint32_t handle, int kind);
+void kern32_close(uint32_t handle);

@@ -1,239 +1,370 @@
-// NVN for 32-bit guests without drawing: objects keep the state the game reads back, memory pools and buffers map to
-// guest memory, command buffers record nothing and windows hand out their textures at 60 Hz. It lets the game run its
-// logic and loading until the Vulkan renderer is connected to this ABI.
+// NVN for 32-bit guests: hands the game's calls to the 64-bit runtime's front end (runtime/nvn_api_*.c), which records
+// them for the back ends behind runtime/gfx.h.
 //
-// size_t, ptrdiff_t and pointers are 32 bits here; GPU addresses, texture handles and command handles are 64. The GPU
-// address of a byte is its guest address. Object storage belongs to the game, so the structs below stay small.
+// The front end keeps its objects inside the memory the caller gives it and stores 64-bit pointers there. A 32-bit
+// game's NVN objects are smaller, so each of them has its host object in a table here. The game's object holds two
+// words: the host object's place in the table and a check value made from the game object's address and kind. The game
+// sets up textures in a temporary and copies them to where they stay, so a copy names the same host object, and every
+// Initialize takes a new one. It finalizes the temporary too, which on the console leaves the copy intact, so a finalized
+// object is kept for a long while and comes back to life when a copy is used. Builders have no Finalize: a builder's host
+// object belongs to its address, and a copied builder gets one of its own when it is next used, because builders change
+// after a copy. State objects and texture views are plain bits of the same size in both ABIs.
+//
+// tools/gen_nvn32.py writes one adapter per call from the prototypes; the macros below are its vocabulary.
+#include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 
-#include "nvn_tex.h"
+#include "gfx.h"
+#include "nvn_api.h"
+#define CPU32_STATE_ONLY              // both processors have helpers of the same names
 #include "services32.h"
 
-typedef struct { uint32_t mem, size, flags; } Pool;                          // MemoryPoolBuilder and MemoryPool
-typedef struct { uint32_t pool, offset, size; } Buffer;                      // BufferBuilder and Buffer
-typedef struct { uint16_t w, h, d, levels, format, target; uint32_t flags, samples, stride, pool, offset; } Tex;   // both
-typedef struct { uint32_t memory, size; } QueueBuilder;
-typedef struct { uint32_t count, next, active, interval; uint32_t tex[4]; } Window;   // WindowBuilder and Window
-typedef struct { uint32_t callback, data, command_size, control_size, recording; } Command;
-_Static_assert(sizeof(Tex) <= 0x40 && sizeof(Window) <= 0x40, "NVN objects of the game are at least this large");
+// ---- objects
+#define KINDS(X)                                                                                                    \
+    X(device, dev_t_, 0) X(deviceBuilder, dev_builder_t, 1) X(queue, queue_t, 0) X(queueBuilder, queue_builder_t, 1) \
+    X(memoryPool, pool_t, 0) X(memoryPoolBuilder, pool_builder_t, 1) X(texturePool, dpool_t, 0)                     \
+    X(samplerPool, dpool_t, 0) X(buffer, NVNbuffer, 0) X(bufferBuilder, NVNbufferBuilder, 1) X(texture, tex_t, 0)    \
+    X(textureBuilder, tex_builder_t, 1) X(sampler, samp_t, 0) X(samplerBuilder, samp_builder_t, 1)                  \
+    X(program, prog_t, 0) X(sync, sync_t, 0) X(event, ev_t, 0) X(eventBuilder, ev_builder_t, 1) X(window, win_t, 0)  \
+    X(windowBuilder, win_builder_t, 1) X(commandBuffer, cmd_t, 0)
+#define KIND_NAME(name, type, builder) K_##name,
+enum { K_NONE, KINDS(KIND_NAME) K_COUNT };
+#define KIND_ROW(name, type, builder) {#name, sizeof(type), builder},
+static const struct { const char *name; uint32_t size; int builder; } kinds[] = {{"none", 0, 0}, KINDS(KIND_ROW)};
 
-#define OBJ(T) ((T *)(uintptr_t)c->r[0])
-#define COPY_INIT(T) (memcpy(OBJ(T), (const void *)(uintptr_t)c->r[1], sizeof(T)), c->r[0] = 1)
-#define CLEAR(T) memset(OBJ(T), 0, sizeof(T))
+enum { FREED = 1, QUEUED = 2, AGAIN = 4 };                                   // Head.state
+typedef struct { uint32_t guest, next; uint8_t kind, state, use; } Head;     // before each host object; use: times reused
+_Static_assert(sizeof(Head) <= 16, "host objects are 16 byte aligned");
+#define TABLE_BYTES (256u << 20)
+#define BUCKETS 65536u
+static uint8_t *table;
+static uint32_t table_used = 16, buckets[BUCKETS];
+static PlatMutex table_lock = PLAT_MUTEX_INIT;
 
-static void ret64(Cpu32 *c, uint64_t v) { c->r[0] = (uint32_t)v; c->r[1] = (uint32_t)(v >> 32); }
-static void ret_true(Cpu32 *c) { c->r[0] = 1; }
-static void nothing(Cpu32 *c) { (void)c; }
+static Head *head(uint32_t at) { return (Head *)(table + at); }
+static void *body(uint32_t at) { return table + at + 16; }
+static uint32_t check(uint32_t guest, int kind) { return guest ^ (0x4E560000u + (uint32_t)kind * 0x01010101u); }
 
-// ---- device
-// Tegra X1 limits by NVNdeviceInfo, the values of devinfo in runtime/nvn_api_core.c. The first two are the API version:
-// the game goes on without graphics, silently, unless it is 53 with a minor of at least 312.
-static const int devinfo[] = {
-    53, 312, 14, 65536, 256, 8, 16, 4, 16, 32, 16, 4, 4, 4, 16, 32, 32, 256, 256, 4, 8, 512, 256, 2, 256, 4096, 131072, 16,
-    1536, 1024, 64, 1536, 65535, 65535, 65535, 8, 1048576, 4096, 16, 4096, 1, 1, 1, 262144, 15, 2048, 1, 1, 14, 5, 1, 8,
-    8, 4, 32, 128, 32, 128, 65536, 1, 4, 16384, 134217728, 2048, 16384, 16384, 1, 1, 1, 1, 5, 1, 1, 1, 1, 1, 1, 16, 1024,
-    32, 4096, 65536, 65536, 256, 16384, 262144, 4096, 1, 4, 2, 0, 4096, 16384, 4096, 128, 4096,
-};
+// The game object's first word: place / 16 below, the low 8 bits of the use count above.
+static void name(uint32_t guest, uint32_t at) {
+    st_u32(guest, at >> 4 | (uint32_t)head(at)->use << 24);
+    st_u32(guest + 4, check(guest, head(at)->kind));
+}
+static uint32_t named(uint32_t guest, int kind, uint32_t *owner) {           // 0 when the memory names no object of the kind
+    uint32_t w = ld_u32(guest), at = (w & 0xFFFFFF) << 4;
+    *owner = check(ld_u32(guest + 4), kind);
+    if (!at || at >= __atomic_load_n(&table_used, __ATOMIC_ACQUIRE)) return 0;
+    const Head *h = head(at);
+    return h->kind == kind && h->use == w >> 24 && h->guest == *owner ? at : 0;
+}
+
+static uint32_t take(uint32_t guest, int kind) {                             // holding table_lock, as the four below
+    uint32_t at = table_used, end = at + ((16 + kinds[kind].size + 15) & ~15u);
+    if (end > TABLE_BYTES) rt32_fatal("nvn: more than %u MiB of objects", TABLE_BYTES >> 20);
+    *head(at) = (Head){.guest = guest, .kind = (uint8_t)kind};
+    __atomic_store_n(&table_used, end, __ATOMIC_RELEASE);
+    return at;
+}
+
+// Finalized objects stand in line behind this many others of their kind before they are used again. Until then a copy of
+// the game object, or commands the GPU has yet to run, may still use them.
+#define KEEP_FREED 32768
+static struct { uint32_t first, last, count, made; } line[K_COUNT];
+static void line_add(uint32_t at) {
+    int k = head(at)->kind;
+    head(at)->next = 0;
+    if (line[k].count++) head(line[k].last)->next = at;
+    else line[k].first = at;
+    line[k].last = at;
+}
+static uint32_t line_take(int k) {
+    while (line[k].count > KEEP_FREED) {
+        uint32_t at = line[k].first;
+        Head *h = head(at);
+        line[k].first = h->next;
+        line[k].count--;
+        if (h->state == (FREED | QUEUED)) return at;
+        if (h->state & FREED) line_add(at);                                  // freed anew while it stood in line
+        else h->state &= ~QUEUED;
+        h->state &= ~AGAIN;
+    }
+    return 0;
+}
+static void release(uint32_t at) {
+    Head *h = head(at);
+    if (h->state & FREED) return;
+    h->state |= FREED | (h->state & QUEUED ? AGAIN : 0);
+    if (h->state & QUEUED) return;
+    h->state |= QUEUED;
+    line_add(at);
+}
+
+static void *host_new(uint32_t guest, int kind) {                            // at Initialize, or for a builder
+    uint32_t owner, at;
+    plat_mutex_lock(&table_lock);
+    if (kinds[kind].builder) {
+        uint32_t *b = &buckets[(guest >> 2 ^ guest >> 18 ^ (uint32_t)kind << 11) % BUCKETS];
+        for (at = *b; at && (head(at)->guest != guest || head(at)->kind != kind);) at = head(at)->next;
+        if (!at) {
+            at = take(guest, kind);
+            head(at)->next = *b;
+            *b = at;
+        }
+    } else {
+        at = named(guest, kind, &owner);
+        if (at && owner == guest) release(at);                               // set up again without Finalize
+        at = line_take(kind);
+        if (at) {
+            head(at)->guest = guest;
+            head(at)->use++;
+            head(at)->state = 0;
+        } else {
+            at = take(guest, kind);
+            line[kind].made++;
+        }
+    }
+    name(guest, at);
+    plat_mutex_unlock(&table_lock);
+    return body(at);
+}
+
+static void *host_find(uint32_t guest, int kind) {                           // NULL when the memory names no object
+    uint32_t owner, at = named(guest, kind, &owner);
+    if (!at) return NULL;
+    if (owner != guest && kinds[kind].builder) return memcpy(host_new(guest, kind), body(at), kinds[kind].size);
+    if (UNLIKELY(head(at)->state & FREED)) {                                 // finalized through another copy, still in use
+        plat_mutex_lock(&table_lock);
+        head(at)->state &= ~FREED;
+        plat_mutex_unlock(&table_lock);
+    }
+    return body(at);
+}
+
+// The kinds the game copies keep their contents through Finalize, which empties the object. The back end has let go of a
+// finalized texture's image, so a copy counts as a new texture there.
+static size_t kept_bytes(int kind) {
+    _Static_assert(sizeof(tex_t) <= 512, "FINALIZE's buffer");
+    return kind == K_texture || kind == K_buffer ? kinds[kind].size : 0;
+}
+static void host_release(uint32_t guest, int kind, const void *kept, size_t n) {   // after Finalize
+    uint32_t owner;
+    plat_mutex_lock(&table_lock);
+    uint32_t at = named(guest, kind, &owner);
+    if (at) {
+        memcpy(body(at), kept, n);
+        if (kind == K_texture) ((tex_t *)body(at))->serial = nvn_new_serial();
+        release(at);
+    }
+    plat_mutex_unlock(&table_lock);
+}
+
+void nvn32_report(void) {
+    for (int k = 1; k < K_COUNT; k++)
+        if (line[k].made) rt32_log("nvn: %-13s %u host objects, %u finalized", kinds[k].name, line[k].made, line[k].count);
+    rt32_log("nvn: object table %u KiB", table_used >> 10);
+}
+
+static uint64_t object(uint32_t guest, int kind, const char *call) {
+    if (!guest) return 0;
+    void *o = host_find(guest, kind);
+    static const uint64_t blank[64];                                         // the game compares with empty objects
+    if (!o && strstr(call, "Compare")) return (uintptr_t)blank;
+    if (!o) rt32_fatal("nvn: %s got a %s at %#x that was never set up", call, kinds[kind].name, guest);
+    return (uintptr_t)o;
+}
+
+// Whether Finalize has something to do: not for an object never set up, nor through a second copy.
+static int is_live(uint32_t guest, int kind) {
+    uint32_t owner, at = guest ? named(guest, kind, &owner) : 0;
+    return at && !(head(at)->state & FREED);
+}
+
+static uint32_t guest_of(uint64_t host) { return host ? ((Head *)(uintptr_t)(host - 16))->guest : 0; }
+
+// ---- what the adapters use
+enum { ARRAY_MAX = 32 };
+typedef struct {                                                             // translated arrays of one call
+    uint64_t pointers[2][ARRAY_MAX];
+    NVNbufferRange ranges[ARRAY_MAX];
+    uint64_t shaders[8][3];
+    int used;
+} Arrays;
+
+static uint64_t *pointer_array(Arrays *a, uint32_t n, const char *call) {
+    if (n > ARRAY_MAX || a->used == 2) rt32_fatal("nvn: %s with an array of %u", call, n);
+    return a->pointers[a->used++];
+}
+static uint64_t object_array(Arrays *a, uint32_t guest, uint32_t n, int kind, const char *call) {
+    if (!guest) return 0;
+    uint64_t *p = pointer_array(a, n, call);
+    for (uint32_t i = 0; i < n; i++) p[i] = object(ld_u32(guest + 4 * i), kind, call);
+    return (uintptr_t)p;
+}
+static uint64_t plain_array(Arrays *a, uint32_t guest, uint32_t n, const char *call) {
+    if (!guest) return 0;
+    uint64_t *p = pointer_array(a, n, call);
+    for (uint32_t i = 0; i < n; i++) p[i] = ld_u32(guest + 4 * i);
+    return (uintptr_t)p;
+}
+static uint64_t range_array(Arrays *a, uint32_t guest, uint32_t n, const char *call) {
+    if (!guest) return 0;
+    if (n > ARRAY_MAX) rt32_fatal("nvn: %s with %u buffer ranges", call, n);
+    for (uint32_t i = 0; i < n; i++) a->ranges[i] = (NVNbufferRange){ld_u64(guest + 16 * i), ld_u32(guest + 16 * i + 8)};
+    return (uintptr_t)a->ranges;
+}
+// {uint64 code address, control pointer, padding, in the Ext form a reserved word}; the host form takes 16 or 24 bytes
+static uint64_t shader_array(Arrays *a, uint32_t guest, uint32_t n, uint32_t size, const char *call) {
+    if (!guest) return 0;
+    if (n > 6) rt32_fatal("nvn: %s with %u stages", call, n);
+    uint64_t *p = a->shaders[0];
+    for (uint32_t i = 0; i < n; i++, p += size / 8) {
+        p[0] = ld_u64(guest + 16 * i);
+        p[1] = ld_u32(guest + 16 * i + 8);
+        if (size == 24) p[2] = ld_u32(guest + 16 * i + 12);
+    }
+    return (uintptr_t)a->shaders;
+}
+#define PAIR(r) arg_pair(c, r)
+#define STACK_PAIR(i) ((uint64_t)arg_stack(c, (i) + 1) << 32 | arg_stack(c, i))
+#define IN(i, value) (h.x[i] = (value))
+#define IN_FLOAT(i) (h.v[i] = c->u32[i])
+#define FRESH(kind, a) (uintptr_t)host_new(a, K_##kind)
+#define OBJECT(kind, a) object(a, K_##kind, call)
+#define IS(kind, a) is_live(a, K_##kind)
+#define FINALIZE(kind, name, a) do {                                                                                \
+        uint8_t kept[512];                                                                                          \
+        uint32_t guest = a;                                                                                         \
+        size_t n = kept_bytes(K_##kind);                                                                            \
+        memcpy(kept, (void *)(uintptr_t)h.x[0], n);                                                                 \
+        nvnp_##name(&h);                                                                                            \
+        host_release(guest, K_##kind, kept, n);                                                                     \
+    } while (0)
+#define OBJECTS(kind, a, n) object_array(&arrays, a, n, K_##kind, call)
+#define POINTERS(a, n) plain_array(&arrays, a, n, call)
+#define RANGES(a, n) range_array(&arrays, a, n, call)
+#define SHADERS(a, n, size) shader_array(&arrays, a, n, size, call)
+#define CALL(name) nvnp_##name(&h)
+#define OUT() (c->r[0] = (uint32_t)h.x[0])
+#define OUT_WIDE() (c->r[0] = (uint32_t)h.x[0], c->r[1] = (uint32_t)(h.x[0] >> 32))
+#define OUT_FLOAT() (c->u32[0] = (uint32_t)h.v[0])
+#define OUT_OBJECT() (c->r[0] = guest_of(h.x[0]))
+#define ADAPTER(name, ...)                                                                                          \
+    void nvnp_##name(Cpu *c);                                                                                       \
+    static void to_##name(Cpu32 *c) {                                                                               \
+        static const char call[] __attribute__((unused)) = #name;                                                   \
+        Arrays arrays __attribute__((unused));                                                                      \
+        Cpu h;                                                                                                      \
+        arrays.used = 0;                                                                                            \
+        h.sp = 0;                                                                                                   \
+        h.x[30] = c->r[14];                                                                                         \
+        __VA_ARGS__                                                                                                 \
+    }
+#include "nvn32_calls.inc"
+void nvnp_nvnMemoryPoolMapVirtual(Cpu *c);
+
+// A guest callback from the front end; only a command buffer's memory callback comes this way:
+// (NVNcommandBuffer *, NVNcommandBufferMemoryEvent, size_t minimum, void *data).
+uint64_t rt_call(Cpu *h, uint64_t fn, int n, ...) {
+    (void)h;
+    va_list ap;
+    va_start(ap, n);
+    uint32_t cmd = guest_of(va_arg(ap, uint64_t)), event = (uint32_t)va_arg(ap, uint64_t);
+    uint32_t minimum = (uint32_t)va_arg(ap, uint64_t), data = (uint32_t)va_arg(ap, uint64_t);
+    va_end(ap);
+    return rt32_call(kern32_cpu(), (uint32_t)fn, cmd, event, minimum, data);
+}
+
+// ---- calls with an answer or a form of their own
 static void device_integer(Cpu32 *c) {
-    if (c->r[1] >= sizeof devinfo / sizeof *devinfo) rt32_fatal("nvn: unknown device property %#x", c->r[1]);
-    st_u32(c->r[2], (uint32_t)devinfo[c->r[1]]);
+    // This game's NVN is version 53, minor at least 312; with any other it goes on without graphics, silently.
+    uint32_t what = c->r[1], out = c->r[2];
+    to_nvnDeviceGetInteger(c);
+    if (what == NVN_DEVICE_INFO_API_MAJOR_VERSION) st_u32(out, 53);
+    if (what == NVN_DEVICE_INFO_API_MINOR_VERSION) st_u32(out, 312);
 }
-static void texture_handle(Cpu32 *c) { ret64(c, (uint64_t)c->r[2] << 20 | c->r[1]); }   // (device, texture, sampler)
-static void image_handle(Cpu32 *c) { ret64(c, c->r[1]); }
-static void timestamp(Cpu32 *c) { ret64(c, plat_now_ns()); }
-static void counter_time(Cpu32 *c) { ret64(c, ld_u64(c->r[1] + 8)); }      // (device, const NVNcounterData *): value, time
 
-// ---- pools and buffers
-static void pool_clear(Cpu32 *c) { CLEAR(Pool); }
-static void pool_storage(Cpu32 *c) { OBJ(Pool)->mem = c->r[1]; OBJ(Pool)->size = c->r[2]; }
-static void pool_flags(Cpu32 *c) { OBJ(Pool)->flags = c->r[1]; }
-static void pool_init(Cpu32 *c) { COPY_INIT(Pool); }
-static void pool_map(Cpu32 *c) { c->r[0] = OBJ(Pool)->mem; }
-static void pool_address(Cpu32 *c) { ret64(c, OBJ(Pool)->mem); }
-static void pool_get_flags(Cpu32 *c) { c->r[0] = OBJ(Pool)->flags; }
-static void pool_get_size(Cpu32 *c) { c->r[0] = OBJ(Pool)->size; }
+// NVNseparate*Handle is a struct of 8 bytes, so the caller passes where it goes before the arguments.
+static void separate_texture(Cpu32 *c) { st_u64(c->r[0], c->r[2]); }
+static void separate_sampler(Cpu32 *c) { st_u64(c->r[0], (uint64_t)c->r[2] << 20); }
 
-static uint32_t in_pool(uint32_t pool, uint32_t offset) { return pool ? ((Pool *)(uintptr_t)pool)->mem + offset : 0; }
-static void buffer_clear(Cpu32 *c) { CLEAR(Buffer); }
-static void buffer_storage(Cpu32 *c) { *OBJ(Buffer) = (Buffer){c->r[1], c->r[2], c->r[3]}; }
-static void buffer_init(Cpu32 *c) { COPY_INIT(Buffer); }
-static void buffer_map(Cpu32 *c) { c->r[0] = in_pool(OBJ(Buffer)->pool, OBJ(Buffer)->offset); }
-static void buffer_address(Cpu32 *c) { ret64(c, in_pool(OBJ(Buffer)->pool, OBJ(Buffer)->offset)); }
-static void buffer_get_size(Cpu32 *c) { c->r[0] = OBJ(Buffer)->size; }
-static void buffer_get_pool(Cpu32 *c) { c->r[0] = OBJ(Buffer)->pool; }
-static void buffer_get_offset(Cpu32 *c) { c->r[0] = OBJ(Buffer)->offset; }
+// NVNmappingRequest: {pool, padding, int64 physical offset, int64 virtual offset, uint64 size, int storage class}, as on
+// 64 bits but for the pool.
+static void map_virtual(Cpu32 *c) {                                          // (pool, int count, const requests *)
+    uint32_t n = c->r[1];
+    struct { uint64_t pool, rest[4]; } *r = malloc((n + 1) * sizeof *r);
+    if (!r) rt32_fatal("nvn: no memory for %u mapping requests", n);
+    for (uint32_t i = 0; i < n; i++) {
+        memcpy(&r[i], (const void *)(uintptr_t)(c->r[2] + sizeof *r * i), sizeof *r);
+        r[i].pool = object((uint32_t)r[i].pool, K_memoryPool, "nvnMemoryPoolMapVirtual");
+    }
+    Cpu h;
+    h.x[0] = object(c->r[0], K_memoryPool, "nvnMemoryPoolMapVirtual");
+    h.x[1] = n;
+    h.x[2] = (uintptr_t)r;
+    nvnp_nvnMemoryPoolMapVirtual(&h);
+    c->r[0] = (uint32_t)h.x[0];
+    free(r);
+}
 
-// ---- textures
-static nvn_texdesc desc(const Tex *t) {
-    nvn_texdesc d;
-    memset(&d, 0, sizeof d);
-    d.width = t->w; d.height = t->h; d.depth = t->d; d.levels = t->levels;
-    d.format = t->format; d.target = t->target; d.flags = (int)t->flags; d.samples = t->samples; d.stride = t->stride;
-    return d;
+// A sampler is its parameters and nothing changes them after Initialize, so samplers with the same ones share a host
+// object that stays for good. It belongs to address 0, which makes every copy of the game's object as good as the first;
+// the game sets up tens of thousands and copies most of them.
+static void sampler_initialize(Cpu32 *c) {                                   // (sampler, const builder *)
+    static uint32_t first;                                                   // chained through Head.next
+    const samp_builder_t *b = (const void *)(uintptr_t)object(c->r[1], K_samplerBuilder, "nvnSamplerInitialize");
+    samp_t want = {NVN_SAMP_MAGIC, b->p};
+    plat_mutex_lock(&table_lock);
+    uint32_t at = first;
+    while (at && memcmp(body(at), &want, sizeof want)) at = head(at)->next;
+    if (!at) {
+        at = take(0, K_sampler);
+        memcpy(body(at), &want, sizeof want);
+        head(at)->next = first;
+        first = at;
+        line[K_sampler].made++;
+    }
+    st_u32(c->r[0], at >> 4);
+    st_u32(c->r[0] + 4, check(0, K_sampler));
+    plat_mutex_unlock(&table_lock);
+    c->r[0] = 1;
 }
-static nvn_texlayout layout(const Tex *t) {
-    nvn_texdesc d = desc(t);
-    nvn_texlayout l;
-    nvn_tex_layout(&d, &l);
-    return l;
-}
-static void tex_clear(Cpu32 *c) { CLEAR(Tex); OBJ(Tex)->w = OBJ(Tex)->h = OBJ(Tex)->d = OBJ(Tex)->levels = 1; }
-static void tex_size1(Cpu32 *c) { OBJ(Tex)->w = (uint16_t)c->r[1]; OBJ(Tex)->h = OBJ(Tex)->d = 1; }
-static void tex_size2(Cpu32 *c) { OBJ(Tex)->w = (uint16_t)c->r[1]; OBJ(Tex)->h = (uint16_t)c->r[2]; OBJ(Tex)->d = 1; }
-static void tex_size3(Cpu32 *c) { tex_size2(c); OBJ(Tex)->d = (uint16_t)c->r[3]; }
-static void tex_storage(Cpu32 *c) { OBJ(Tex)->pool = c->r[1]; OBJ(Tex)->offset = c->r[2]; }
-static void tex_init(Cpu32 *c) { COPY_INIT(Tex); }
-static void tex_storage_size(Cpu32 *c) { c->r[0] = (uint32_t)layout(OBJ(Tex)).size; }
-static void tex_alignment(Cpu32 *c) { c->r[0] = layout(OBJ(Tex)).align; }
-static void tex_address(Cpu32 *c) { ret64(c, in_pool(OBJ(Tex)->pool, OBJ(Tex)->offset)); }
-#define FIELD(name, field)                                                    \
-    static void set_##name(Cpu32 *c) { OBJ(Tex)->field = c->r[1]; }           \
-    static void get_##name(Cpu32 *c) { c->r[0] = OBJ(Tex)->field; }
-FIELD(width, w) FIELD(height, h) FIELD(depth, d) FIELD(levels, levels) FIELD(format, format) FIELD(target, target)
-FIELD(flags, flags) FIELD(samples, samples) FIELD(stride, stride)
-static void get_tex_pool(Cpu32 *c) { c->r[0] = OBJ(Tex)->pool; }
-static void get_tex_offset(Cpu32 *c) { c->r[0] = OBJ(Tex)->offset; }
 
-// ---- queues, syncs and command buffers: all work is done as soon as it is submitted
-static void queue_memory_size(Cpu32 *c) { c->r[0] = 0x10000; }
-static void sync_wait(Cpu32 *c) { c->r[0] = 0; }                             // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED
-static void event_clear(Cpu32 *c) { memset(OBJ(uint8_t), 0, 8); }
-static void event_storage(Cpu32 *c) { st_u32(c->r[0], c->r[1]); st_u32(c->r[0] + 4, c->r[2]); }
-static void event_init(Cpu32 *c) { memcpy(OBJ(uint8_t), (void *)(uintptr_t)c->r[1], 8); c->r[0] = 1; }
-static void event_value(Cpu32 *c) { c->r[0] = ld_u32(in_pool(ld_u32(c->r[0]), ld_u32(c->r[0] + 4))); }
-static void event_signal(Cpu32 *c) { st_u32(in_pool(ld_u32(c->r[0]), ld_u32(c->r[0] + 4)), c->r[1]); }
-static void cmd_event(Cpu32 *c) { st_u32(in_pool(ld_u32(c->r[1]), ld_u32(c->r[1] + 4)), c->r[2]); }
-
-static void cmd_init(Cpu32 *c) { CLEAR(Command); c->r[0] = 1; }
-static void cmd_memory(Cpu32 *c) { OBJ(Command)->command_size = c->r[3]; }   // (cmd, pool, offset, size)
-static void cmd_control(Cpu32 *c) { OBJ(Command)->control_size = c->r[2]; }  // (cmd, memory, size)
-static void cmd_callback(Cpu32 *c) { OBJ(Command)->callback = c->r[1]; }
-static void cmd_callback_data(Cpu32 *c) { OBJ(Command)->data = c->r[1]; }
-static void cmd_get_callback(Cpu32 *c) { c->r[0] = OBJ(Command)->callback; }
-static void cmd_get_data(Cpu32 *c) { c->r[0] = OBJ(Command)->data; }
-static void cmd_begin(Cpu32 *c) { OBJ(Command)->recording = 1; }
-static void cmd_end(Cpu32 *c) {
-    static uint32_t handles;
-    OBJ(Command)->recording = 0;
-    ret64(c, __atomic_add_fetch(&handles, 1, __ATOMIC_RELAXED));
-}
-static void cmd_recording(Cpu32 *c) { c->r[0] = OBJ(Command)->recording; }
-static void cmd_size(Cpu32 *c) { c->r[0] = OBJ(Command)->command_size; }
-static void cmd_control_size(Cpu32 *c) { c->r[0] = OBJ(Command)->control_size; }
-static void zero(Cpu32 *c) { c->r[0] = 0; }
-
-// ---- windows
-static void window_clear(Cpu32 *c) { CLEAR(Window); OBJ(Window)->interval = 1; }
-static void window_textures(Cpu32 *c) {                                      // (builder, count, NVNtexture *const *)
-    Window *w = OBJ(Window);
-    if (c->r[1] > 4) rt32_fatal("nvn: a window of %u textures", c->r[1]);
-    w->count = w->active = c->r[1];
-    for (uint32_t i = 0; i < w->count; i++) w->tex[i] = ld_u32(c->r[2] + 4 * i);
-}
-static void window_init(Cpu32 *c) { COPY_INIT(Window); }
-static void window_interval(Cpu32 *c) { OBJ(Window)->interval = c->r[1]; }
-static void window_get_interval(Cpu32 *c) { c->r[0] = OBJ(Window)->interval; }
-static void window_active(Cpu32 *c) { OBJ(Window)->active = c->r[1]; }
-static void window_get_active(Cpu32 *c) { c->r[0] = OBJ(Window)->active; }
-static uint32_t next_texture(Window *w) {
-    uint32_t n = w->active ? w->active : w->count;
-    if (!n) rt32_fatal("nvn: a window without textures");
-    uint32_t i = w->next % n;
-    w->next = (i + 1) % n;
-    return i;
-}
-static void window_acquire(Cpu32 *c) { st_u32(c->r[2], next_texture(OBJ(Window))); c->r[0] = 0; }   // (window, sync, int *)
-static void queue_acquire(Cpu32 *c) {                                        // (queue, window, int *)
-    st_u32(c->r[2], next_texture((Window *)(uintptr_t)c->r[1]));
-    c->r[0] = 0;
-}
+static void nothing(Cpu32 *c) { (void)c; }
 
 static uint64_t presents;
 uint64_t nvn32_presents(void) { return __atomic_load_n(&presents, __ATOMIC_RELAXED); }
-
-static void present(Cpu32 *c) {                                              // (queue, window, index)
-    static uint64_t due;
-    uint32_t interval = ((Window *)(uintptr_t)c->r[1])->interval;
-    uint64_t now = plat_now_ns(), step = 16666667ull * interval;
-    due = due + step > now ? due + step : now;
-    kern32_away();
-    if (due > now) plat_sleep_ns(due - now);
-    kern32_back();
+static void present(Cpu32 *c) {
+    to_nvnQueuePresentTexture(c);
     __atomic_add_fetch(&presents, 1, __ATOMIC_RELAXED);
 }
 
 // ---- names to functions
-#define TEX_GET_SET(name, field) {"nvnTextureBuilderSet" name, set_##field}, {"nvnTextureBuilderGet" name, get_##field}, \
-                                 {"nvnTextureGet" name, get_##field}
-static const struct { const char *name; Fn32 fn; } known[] = {
-    {"nvnDeviceInitialize", ret_true}, {"nvnDeviceGetInteger", device_integer},
-    {"nvnDeviceGetTextureHandle", texture_handle}, {"nvnDeviceGetTexelFetchHandle", image_handle},
-    {"nvnDeviceGetImageHandle", image_handle}, {"nvnDeviceGetSeparateTextureHandle", image_handle},
-    {"nvnDeviceGetSeparateSamplerHandle", image_handle}, {"nvnDeviceGetCurrentTimestampInNanoseconds", timestamp},
-    {"nvnDeviceGetTimestampInNanoseconds", counter_time},
-    {"nvnMemoryPoolBuilderSetDefaults", pool_clear}, {"nvnMemoryPoolBuilderSetStorage", pool_storage},
-    {"nvnMemoryPoolBuilderSetFlags", pool_flags}, {"nvnMemoryPoolBuilderGetFlags", pool_get_flags},
-    {"nvnMemoryPoolBuilderGetSize", pool_get_size}, {"nvnMemoryPoolBuilderGetMemory", pool_map},
-    {"nvnMemoryPoolInitialize", pool_init}, {"nvnMemoryPoolMap", pool_map}, {"nvnMemoryPoolGetFlags", pool_get_flags},
-    {"nvnMemoryPoolGetSize", pool_get_size}, {"nvnMemoryPoolGetBufferAddress", pool_address},
-    {"nvnBufferBuilderSetDefaults", buffer_clear}, {"nvnBufferBuilderSetStorage", buffer_storage},
-    {"nvnBufferInitialize", buffer_init}, {"nvnBufferMap", buffer_map}, {"nvnBufferGetAddress", buffer_address},
-    {"nvnBufferGetSize", buffer_get_size}, {"nvnBufferGetMemoryPool", buffer_get_pool},
-    {"nvnBufferGetMemoryOffset", buffer_get_offset},
-    {"nvnTextureBuilderSetDefaults", tex_clear}, {"nvnTextureBuilderSetSize1D", tex_size1},
-    {"nvnTextureBuilderSetSize2D", tex_size2}, {"nvnTextureBuilderSetSize3D", tex_size3},
-    {"nvnTextureBuilderSetStorage", tex_storage}, {"nvnTextureBuilderGetStorageSize", tex_storage_size},
-    {"nvnTextureBuilderGetStorageAlignment", tex_alignment}, {"nvnTextureInitialize", tex_init},
-    {"nvnTextureGetStorageSize", tex_storage_size}, {"nvnTextureGetTextureAddress", tex_address},
-    {"nvnTextureGetMemoryPool", get_tex_pool}, {"nvnTextureGetMemoryOffset", get_tex_offset},
-    {"nvnTextureBuilderGetStorageClass", ret_true}, {"nvnTextureGetStorageClass", ret_true},
-    TEX_GET_SET("Width", width), TEX_GET_SET("Height", height), TEX_GET_SET("Depth", depth), TEX_GET_SET("Levels", levels),
-    TEX_GET_SET("Format", format), TEX_GET_SET("Target", target), TEX_GET_SET("Flags", flags),
-    TEX_GET_SET("Samples", samples), TEX_GET_SET("Stride", stride),
-    {"nvnSamplerInitialize", ret_true}, {"nvnSamplerPoolInitialize", ret_true}, {"nvnTexturePoolInitialize", ret_true},
-    {"nvnProgramInitialize", ret_true}, {"nvnProgramSetShaders", ret_true}, {"nvnProgramSetShadersExt", ret_true},
-    {"nvnQueueInitialize", ret_true}, {"nvnQueueGetError", zero}, {"nvnQueueBuilderGetQueueMemorySize", queue_memory_size},
-    {"nvnQueueBuilderGetMemorySize", queue_memory_size}, {"nvnSyncInitialize", ret_true}, {"nvnSyncWait", sync_wait},
-    {"nvnQueueWaitSync", ret_true},
-    {"nvnEventBuilderSetDefaults", event_clear}, {"nvnEventBuilderSetStorage", event_storage},
-    {"nvnEventInitialize", event_init}, {"nvnEventGetValue", event_value}, {"nvnEventSignal", event_signal},
-    {"nvnCommandBufferSignalEvent", cmd_event},
-    {"nvnCommandBufferInitialize", cmd_init}, {"nvnCommandBufferAddCommandMemory", cmd_memory},
-    {"nvnCommandBufferAddControlMemory", cmd_control}, {"nvnCommandBufferSetMemoryCallback", cmd_callback},
-    {"nvnCommandBufferSetMemoryCallbackData", cmd_callback_data}, {"nvnCommandBufferGetMemoryCallback", cmd_get_callback},
-    {"nvnCommandBufferGetMemoryCallbackData", cmd_get_data}, {"nvnCommandBufferBeginRecording", cmd_begin},
-    {"nvnCommandBufferEndRecording", cmd_end}, {"nvnCommandBufferIsRecording", cmd_recording},
-    {"nvnCommandBufferGetCommandMemorySize", cmd_size}, {"nvnCommandBufferGetCommandMemoryFree", cmd_size},
-    {"nvnCommandBufferGetControlMemorySize", cmd_control_size}, {"nvnCommandBufferGetControlMemoryFree", cmd_control_size},
-    {"nvnCommandBufferGetCommandMemoryUsed", zero}, {"nvnCommandBufferGetControlMemoryUsed", zero},
-    {"nvnWindowBuilderSetDefaults", window_clear}, {"nvnWindowBuilderSetTextures", window_textures},
-    {"nvnWindowBuilderSetPresentInterval", window_interval}, {"nvnWindowBuilderSetNumActiveTextures", window_active},
-    {"nvnWindowInitialize", window_init}, {"nvnWindowSetPresentInterval", window_interval},
-    {"nvnWindowGetPresentInterval", window_get_interval}, {"nvnWindowSetNumActiveTextures", window_active},
-    {"nvnWindowGetNumActiveTextures", window_get_active}, {"nvnWindowAcquireTexture", window_acquire},
-    {"nvnQueueAcquireTexture", queue_acquire}, {"nvnQueuePresentTexture", present},
-};
-
-// Calls whose results nobody reads (state, draws, debug labels) and getters not written yet end here. The first call of
-// each is logged; a getter among them needs a function above.
-static struct { const char *name; uint32_t address; int called; } procs[640];
-static int nprocs;
-static PlatMutex procs_lock = PLAT_MUTEX_INIT;
-
-static void unwritten(Cpu32 *c) {
-    for (int i = 0; i < nprocs; i++)
-        if (procs[i].address == c->r[15]) {
-            if (!__atomic_exchange_n(&procs[i].called, 1, __ATOMIC_RELAXED)
-                && (strstr(procs[i].name, "Get") || !strncmp(procs[i].name, "nvnDevice", 9)))
-                rt32_log("nvn: %s is not written yet", procs[i].name);
-            break;
-        }
-    c->r[0] = 0;
-}
-
 static uint32_t proc(const char *name);
 static void get_proc(Cpu32 *c) { c->r[0] = proc(guest_str(c->r[1])); }       // (device, name)
 static void bootstrap(Cpu32 *c) { c->r[0] = proc(guest_str(c->r[0])); }      // (name)
+
+static const struct { const char *name; Fn32 fn; } own[] = {
+    {"nvnDeviceGetProcAddress", get_proc}, {"nvnDeviceGetInteger", device_integer},
+    {"nvnDeviceGetSeparateTextureHandle", separate_texture}, {"nvnDeviceGetSeparateSamplerHandle", separate_sampler},
+    {"nvnQueuePresentTexture", present}, {"nvnMemoryPoolMapVirtual", map_virtual},
+    {"nvnSamplerInitialize", sampler_initialize}, {"nvnSamplerFinalize", nothing},
+};
+#undef ADAPTER
+#define ADAPTER(name, ...) {#name, to_##name},
+static const struct { const char *name; Fn32 fn; } adapters[] = {
+#include "nvn32_calls.inc"
+};
+
+static struct { const char *name; uint32_t address; } procs[640];
+static int nprocs;
+static PlatMutex procs_lock = PLAT_MUTEX_INIT;
+
+static void unwritten(Cpu32 *c) {                                            // reached by its address, still in r15
+    for (int i = 0; i < nprocs; i++)
+        if (procs[i].address == c->r[15]) rt32_fatal("%s is not written", procs[i].name);
+    rt32_fatal("an NVN call that is not written");
+}
 
 static uint32_t proc(const char *name) {
     uint32_t a = 0;
@@ -242,9 +373,10 @@ static uint32_t proc(const char *name) {
         if (!strcmp(procs[i].name, name)) a = procs[i].address;
     if (!a && !strncmp(name, "nvn", 3) && nprocs < (int)(sizeof procs / sizeof *procs)) {
         Fn32 fn = unwritten;
-        if (!strcmp(name, "nvnDeviceGetProcAddress")) fn = get_proc;
-        for (size_t i = 0; i < sizeof known / sizeof *known; i++)
-            if (!strcmp(known[i].name, name)) fn = known[i].fn;
+        for (size_t i = 0; i < sizeof adapters / sizeof *adapters; i++)
+            if (!strcmp(adapters[i].name, name)) fn = adapters[i].fn;
+        for (size_t i = 0; i < sizeof own / sizeof *own; i++)
+            if (!strcmp(own[i].name, name)) fn = own[i].fn;
         procs[nprocs].name = name;                                           // a constant of the game's module
         a = procs[nprocs].address = rt32_host_function(name, fn);
         nprocs++;
@@ -254,11 +386,10 @@ static uint32_t proc(const char *name) {
 }
 
 void nvn32_bind(void) {
+    table = plat_mem_alloc(TABLE_BYTES);
+    if (!table) rt32_fatal("nvn: no memory for the object table");
     rt32_override("nvnBootstrapLoader", bootstrap);
     rt32_override("_ZN2nv18InitializeGraphicsEPvj", nothing);
     rt32_override("_ZN2nv20SetGraphicsAllocatorEPFPvjjS0_EPFvS0_S0_EPFS0_S0_jS0_ES0_", nothing);
     rt32_override("_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvjjS0_EPFvS0_S0_EPFS0_S0_jS0_ES0_", nothing);
 }
-
-// runtime/nvn_tex.c reads one debugging setting of the 64-bit runtime (cfg.c), which this build does not have.
-const char *cfg_get(const char *name) { (void)name; return NULL; }

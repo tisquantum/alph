@@ -1,25 +1,97 @@
-"""Compile the C that recomp/a32/gen.py generated, with the 32-bit runtime, into build/pikmin3/alph.exe.
+"""Compile the C that recomp/a32/gen.py generated, with the 32-bit runtime and the graphics layer it shares with the
+64-bit one, into build/pikmin3/alph.exe.
+
+The Vulkan headers and the Vulkan Memory Allocator are fetched into toolchain/ on first use. The program needs the
+shader translator next to it. --xlate builds it there with the .NET 10 SDK alone, as a self-contained program;
+tools/build_xlate.py makes the NativeAOT one, which starts faster but needs Visual Studio's build tools, and one found
+in build/xlate is copied.
 
 The compiler is clang from the ziglang wheel in .venv, or --cc. An object is rebuilt when its source, a header of
 runtime/a32 or the command line changed.
 
-Usage: build_alph.py [--gen generated/pikmin3] [--out build/pikmin3] [--jobs N] [--cc CLANG]
+Usage: build_alph.py [--gen generated/pikmin3] [--out build/pikmin3] [--jobs N] [--cc CLANG] [--xlate]
 """
 import argparse
 import hashlib
 import os
+import shutil
+import struct
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import build_xlate
+from build_game import vma_include
+
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'runtime' / 'a32'
-SHARED = [ROOT / 'runtime' / f for f in ('nvn_tex.c', 'platform/common.c', 'platform/win32.c')]   # of the 64-bit runtime
-LIBS = ['-lbcrypt', '-lole32', '-lpsapi', '-lshell32', '-luser32', '-luuid', '-lwinmm', '-lgdi32']
+COMMON = RUNTIME.parent
+# Of the 64-bit runtime: everything NVN and Vulkan except frame generation and the probes, and what they stand on.
+SHARED = sorted(f for pattern in ('nvn_*.c', 'gfx_*.c', 'vk_*.c', 'tex_*.c') for f in COMMON.glob(pattern)
+                if not f.stem.endswith(('_probe', '_sdl')))
+SHARED += [COMMON / f for f in ('audren.c', 'cfg.c', 'ipc.c', 'oom.c', 'rdoc.c', 'sha256.c', 'write_png.c', 'vk_vma.cpp',
+                                'platform/common.c', 'platform/win32.c')]
+TOOLCHAIN = ROOT / 'toolchain'
+VULKAN_HEADERS = ('https://github.com/KhronosGroup/Vulkan-Headers.git', 'v1.4.372')
+LIBS = ['-lbcrypt', '-ldwmapi', '-lgdi32', '-limm32', '-lole32', '-lpsapi', '-lshell32', '-luser32', '-luuid', '-lwinmm']
 CFLAGS = ['-O2', '-g0', '-std=gnu11', '-ffp-contract=off', '-fno-strict-aliasing', '-fwrapv', '-fno-sanitize=all',
           '-fno-asynchronous-unwind-tables', '-Wno-unused-label', '-Wno-unused-variable']
+
+CXX = {'cc': 'c++', '-std=gnu11': '-std=c++20'}        # the C command line turned into the C++ one
+
+
+def vulkan_headers():
+    path = TOOLCHAIN / 'vulkan-headers'
+    if not (path / 'include' / 'vulkan' / 'vulkan.h').is_file():
+        url, tag = VULKAN_HEADERS
+        print(f'fetching {url} {tag} into {path}')
+        subprocess.run(['git', '-c', 'advice.detachedHead=false', 'clone', '-q', '--depth', '1', '-b', tag, url, str(path)],
+                       check=True)
+    return path / 'include'
+
+
+def vulkan_library(cc, out):
+    """An import library for the vulkan-1.dll of this machine, made from the names it exports."""
+    lib = out / 'libvulkan-1.a'
+    if not lib.exists():
+        dll = (Path(os.environ['SystemRoot']) / 'System32' / 'vulkan-1.dll').read_bytes()
+        pe = struct.unpack_from('<I', dll, 60)[0]
+        sections, optional = struct.unpack_from('<H', dll, pe + 6)[0], struct.unpack_from('<H', dll, pe + 20)[0]
+        table = [struct.unpack_from('<IIII', dll, pe + 24 + optional + 40 * i + 8) for i in range(sections)]
+
+        def at(rva):
+            return next(rva - va + raw for size, va, raw_size, raw in table if va <= rva < va + max(size, raw_size))
+        exports = at(struct.unpack_from('<I', dll, pe + 24 + 112)[0])
+        count, names = struct.unpack_from('<I', dll, exports + 24)[0], at(struct.unpack_from('<I', dll, exports + 32)[0])
+        starts = [at(a) for a in struct.unpack_from(f'<{count}I', dll, names)]
+        text = '\n'.join(dll[a:dll.index(b'\0', a)].decode() for a in starts)
+        definition = out / 'vulkan-1.def'
+        definition.write_text(f'LIBRARY vulkan-1.dll\nEXPORTS\n{text}\n')
+        subprocess.run([*cc, 'dlltool', '-m', 'i386:x86-64', '-d', str(definition), '-l', str(lib)], check=True)
+    return lib
+
+
+def translator(out):
+    """Ryujinx's shader translator from the sources tools/build_xlate.py prepares, without NativeAOT."""
+    dotnet = shutil.which('dotnet', path=f'{TOOLCHAIN / "dotnet"}{os.pathsep}{os.environ["PATH"]}')
+    if not dotnet:
+        sys.exit('missing: dotnet (.NET 10 SDK), on PATH or in toolchain/dotnet')
+    build_xlate.BUILD = out / 'xlate'
+    build_xlate.verify_vendor()
+    source, work = build_xlate.prepare_sources(), build_xlate.BUILD / 'xlate'
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    for name in ('Program.cs', 'totk_xlate.csproj'):
+        shutil.copy2(build_xlate.XLATE / name, work / name)
+    subprocess.run([dotnet, 'publish', str(work / 'totk_xlate.csproj'), '-c', 'Release', '-r', 'win-x64',
+                    '--self-contained', 'true', '-p:PublishAot=false', '-p:PublishSingleFile=true',
+                    '-p:PublishReadyToRun=true', '-p:InvariantGlobalization=true', f'-p:RyuSrc={source}',
+                    '-o', str(build_xlate.BUILD / 'publish')],
+                   env={**os.environ, 'DOTNET_ROOT': str(Path(dotnet).parent), 'DOTNET_CLI_TELEMETRY_OPTOUT': '1'}, check=True)
+    shutil.copy2(build_xlate.BUILD / 'publish' / build_xlate.EXE, out / build_xlate.EXE)
+    build_xlate.write_identity(out / build_xlate.EXE)
 
 
 def main():
@@ -28,17 +100,26 @@ def main():
     ap.add_argument('--out', type=Path, default=ROOT / 'build' / 'pikmin3')
     ap.add_argument('--jobs', type=int, default=os.cpu_count())
     ap.add_argument('--cc', help='a clang to use instead of the ziglang wheel')
+    ap.add_argument('--xlate', action='store_true', help='build the shader translator too')
     args = ap.parse_args()
     cc = [args.cc, '-march=x86-64-v3'] if args.cc else [sys.executable, '-m', 'ziglang', 'cc', '-march=x86_64_v3']
-    base = [*cc, *CFLAGS, f'-I{RUNTIME}', f'-I{RUNTIME.parent}', f'-I{args.gen}']
+    if not any(args.gen.glob('*.c')):
+        sys.exit(f'no generated code in {args.gen}: run recomp/a32/gen.py first')
+    args.out.mkdir(parents=True, exist_ok=True)
+    calls = args.out / 'nvn32_calls.inc'
+    subprocess.run([sys.executable, str(ROOT / 'tools' / 'gen_nvn32.py'), '--out', str(calls)], check=True)
+    base = [*cc, *CFLAGS, f'-I{RUNTIME}', f'-I{COMMON}', f'-I{args.gen}', f'-I{args.out}',
+            '-DRT_CPU_LEVEL=3', f'-I{vulkan_headers()}', f'-I{vma_include()}', f'-I{COMMON / "third_party"}']
+    vulkan = vulkan_library([sys.executable, '-m', 'ziglang'], args.out)
     obj = args.out / 'obj'
     obj.mkdir(parents=True, exist_ok=True)
     sources = sorted(args.gen.glob('*.c')) + sorted(RUNTIME.glob('*.c')) + SHARED
-    if len(sources) < 4:
-        sys.exit(f'no generated code in {args.gen}: run recomp/a32/gen.py first')
     common = hashlib.sha256('\0'.join(base).encode())
-    for h in sorted(RUNTIME.glob('*.h')) + sorted(SHARED[1].parent.glob('*.h')):
+    for h in sorted(RUNTIME.glob('*.h')) + sorted((COMMON / 'platform').glob('*.h')):
         common.update(h.read_bytes())
+    shared = hashlib.sha256()
+    for h in sorted(COMMON.glob('*.h')) + sorted(COMMON.glob('*.inc')) + [calls]:
+        shared.update(h.read_bytes())
 
     def build(src):
         o, key_file = obj / (src.stem + '.o'), obj / (src.stem + '.key')
@@ -46,12 +127,15 @@ def main():
         key.update(src.read_bytes())
         if src.parent == RUNTIME:
             key.update((args.gen / 'layout.h').read_bytes())
+        if src.parent != args.gen:
+            key.update(shared.digest())
         key = key.hexdigest()
         if o.exists() and key_file.exists() and key_file.read_text() == key:
             return src, o, 0, ''
         key_file.unlink(missing_ok=True)
         warn = ['-Wall'] if src.parent == RUNTIME else ['-w']
-        r = subprocess.run([*base, *warn, '-c', str(src), '-o', str(o)], capture_output=True, text=True)
+        command = [CXX.get(a, a) for a in base] if src.suffix == '.cpp' else base
+        r = subprocess.run([*command, *warn, '-c', str(src), '-o', str(o)], capture_output=True, text=True)
         if r.returncode == 0:
             key_file.write_text(key)
         return src, o, r.returncode or -1, r.stderr
@@ -71,10 +155,20 @@ def main():
     rsp = args.out / 'link.rsp'
     rsp.write_text('\n'.join(f'"{o.as_posix()}"' for o in objects))
     exe = args.out / 'alph.exe'
-    r = subprocess.run([*cc, '-O2', '-g0', f'@{rsp}', *LIBS, '-o', str(exe)], capture_output=True, text=True)
+    r = subprocess.run([*(CXX.get(a, a) for a in cc), '-O2', '-g0', f'@{rsp}', str(vulkan), *LIBS, '-o', str(exe)], capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stderr[:4000])
     print(f'{exe}: {exe.stat().st_size / 1e6:.0f} MB')
+    if args.xlate:
+        translator(args.out)
+        return
+    for name in ('totk_xlate.exe', 'totk_xlate.id'):
+        src, dst = ROOT / 'build' / 'xlate' / name, args.out / name
+        if not src.exists():
+            if not dst.exists():
+                print(f'no {dst}: the game draws nothing without it (--xlate)')
+        elif not dst.exists() or dst.stat().st_mtime < src.stat().st_mtime:
+            shutil.copy2(src, dst)
 
 
 if __name__ == '__main__':
