@@ -35,9 +35,10 @@ COMMON = RUNTIME.parent
 # Of the 64-bit runtime: everything NVN and Vulkan except frame generation and the probes, and what they stand on.
 SHARED = sorted(f for pattern in ('nvn_*.c', 'gfx_*.c', 'vk_*.c', 'tex_*.c') for f in COMMON.glob(pattern)
                 if not f.stem.endswith(('_probe', '_sdl')))
-SHARED += [COMMON / f for f in ('audren.c', 'cfg.c', 'ipc.c', 'oom.c', 'rdoc.c', 'sha256.c', 'write_png.c', 'vk_vma.cpp',
-                                'cursor_art.c', 'input.c', 'input_map.c', 'input_win.c', 'motion_fusion.c', 'sdl_init.c',
-                                'platform/common.c', 'platform/win32.c')]
+SHARED += [COMMON / f for f in ('audio_cat.c', 'audio_effects.c', 'audio_mixer.c', 'audio_reverb.c', 'audren.c', 'cfg.c',
+                                'cursor_art.c', 'input.c', 'input_map.c', 'input_win.c', 'ipc.c', 'motion_fusion.c',
+                                'oom.c', 'platform/common.c', 'platform/win32.c', 'rdoc.c', 'sdl_init.c', 'sha256.c',
+                                'vk_vma.cpp', 'write_png.c')]
 TOOLCHAIN = ROOT / 'toolchain'
 VULKAN_HEADERS = ('https://github.com/KhronosGroup/Vulkan-Headers.git', 'v1.4.372')
 LIBS = ['-lbcrypt', '-ldwmapi', '-lgdi32', '-limm32', '-lole32', '-lpsapi', '-lshell32', '-luser32', '-luuid', '-lwinmm']

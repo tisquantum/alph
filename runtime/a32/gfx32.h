@@ -1,5 +1,5 @@
-// Between the 32-bit runtime and the graphics and audio service code it shares with the 64-bit one. Free of both sides' headers, whose
-// names overlap.
+// Between the 32-bit runtime and the graphics and audio code it shares with the 64-bit one. Free of both sides' headers,
+// whose names overlap.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -27,3 +27,6 @@ void kern32_close(uint32_t handle);
 // The SVCs of ipc.c: CreateTransferMemory, ConnectToNamedPort and the two SendSyncRequests, on r0-r3.
 void ipc32_svc(uint32_t r[4], uint32_t n, uint32_t message_buffer);
 void ipc_handle_closed(int kind, void *object);
+
+// audio_mixer.c: a second source of sound (audren.h).
+extern void (*volatile audren_extra)(float *stereo, int frames);

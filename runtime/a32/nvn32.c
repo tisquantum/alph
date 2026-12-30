@@ -419,6 +419,9 @@ static void texture_initialize(Cpu32 *c) {                                   // 
 static void present(Cpu32 *c) {
     settings32_frame();
     glyphs32_frame();
+    uint32_t args[3] = {c->r[0], c->r[1], c->r[2]};
+    movie32_frame(c);
+    memcpy(c->r, args, sizeof args);
     to_nvnQueuePresentTexture(c);
     frame_times(__atomic_add_fetch(&presents, 1, __ATOMIC_RELAXED));
 }

@@ -74,6 +74,7 @@ typedef struct Mixer {
 } Mixer;
 
 static _Atomic float device_volume = 1.0f;
+void (*volatile audren_extra)(float *stereo, int frames);
 
 // TOTK_VOLUME: the player's volume in percent (0..100) on top of the game's own; a live setting (the
 // menu), parsed again when cfg_version changes. Render thread only.
@@ -778,7 +779,6 @@ static void walk_skip_empty(Walk *w) {   /* the same as skip_empty in audio_rend
         const AudrenWaveBuffer *b = &w->v->buffers[w->index];
         if (b->loop && b->loop_count < 0) break;
         w->valid[w->index] = 0; w->offset = 0; w->loops = 0; w->index = (w->index + 1) & 3;
-        if (b->end_of_stream) w->ended = 1;
     }
 }
 static void walk_step(Walk *w) {   /* the same transitions as advance_voice in audio_renderer.c */
@@ -788,7 +788,6 @@ static void walk_step(Walk *w) {   /* the same transitions as advance_voice in a
     if (++w->offset < length) return;
     if (b->loop && (b->loop_count < 0 || w->loops < b->loop_count)) { w->loops++; w->offset = b->loop_start > b->start && b->loop_start < b->end ? (uint64_t)(b->loop_start - b->start) : 0; return; }
     w->valid[w->index] = 0; w->offset = 0; w->loops = 0; w->index = (w->index + 1) & 3;
-    if (b->end_of_stream) w->ended = 1;
     walk_skip_empty(w);
 }
 /* Decodes `frames` output samples per channel into out[c][k]; the renderer advances the voice afterwards by the same amount. */
@@ -1131,7 +1130,9 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
         }
         const float gain = host_volume() * atomic_load(&device_volume) * (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f);
         const float *ch[6] = {0};
-        float raw[2 * MAX_FRAME];
+        const float extra_gain = host_volume() * atomic_load(&device_volume);
+        float raw[2 * MAX_FRAME], extra[2 * MAX_FRAME] = {0};
+        if (audren_extra) audren_extra(extra, frames);
         for (uint32_t c = 0; c < sink->input_count; c++) if (sink->inputs[c] >= 0 && sink->inputs[c] < m->nbuf) ch[c] = mixbuf(m, sink->inputs[c]);
         for (int k = 0; k < frames; k++) {
             float s[OUT_MAX] = {0};   /* FL FR C LFE RL RR */
@@ -1144,9 +1145,10 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                 s[1] = ff * (ch[1] ? ch[1][k] : 0) + cf * C + sf * (ch[5] ? ch[5][k] : 0);
             } else if (sink->input_count >= 2) { s[0] = ch[0] ? ch[0][k] : 0; s[1] = ch[1] ? ch[1][k] : 0; }
             else s[0] = s[1] = ch[0] ? ch[0][k] : 0;
-            raw[2 * k] = s[0] * gain; raw[2 * k + 1] = s[1] * gain;   /* TOTK_AUDIO_DUMP: the front pair before clipping */
+            for (int c = 0; c < oc; c++) s[c] = s[c] * gain + (c < 2 ? extra[2 * k + c] * extra_gain : 0);
+            raw[2 * k] = s[0]; raw[2 * k + 1] = s[1];   /* TOTK_AUDIO_DUMP: the front pair before clipping */
             for (int c = 0; c < oc; c++) {
-                float x = s[c] * gain;
+                float x = s[c];
                 out[oc * k + c] = x > 1 ? 1 : x < -1 ? -1 : x;
             }
         }

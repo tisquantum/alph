@@ -181,6 +181,9 @@ void audio_mixer_update_routing(AudioRenderer *r, const uint8_t *splitters, uint
 void audio_mixer_update_effects(AudioRenderer *r);
 void audio_mixer_effect_result(AudioRenderer *r, int id, void *output, unsigned size);
 uint32_t audio_mixer_sink_written(AudioRenderer *r, int id);
+// Set by a host with a second source of sound (the 32-bit runtime's movies): adds to a block of 48 kHz stereo, before the
+// player's volume.
+extern void (*volatile audren_extra)(float *stereo, int frames);
 void audio_mixer_render(AudioRenderer *r, double seconds);   // after audio_voices_prepare, before voices advance
 // Device pacing for the render thread at kern_now_ns `now`: 0 renders the next frame now, a positive value waits that
 // many ns (the ring is at its target), -1 leaves the pace to the render thread's timer (no device, renderer stopped,

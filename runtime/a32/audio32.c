@@ -1,8 +1,5 @@
-// The console's audio service without sound. The game's SDK talks to the 64-bit runtime's audren:u server
-// (runtime/ipc.c, audren.c), which plays its voices in time and gives their buffers back; here is the end of that chain,
-// which on the 64-bit side is audio_mixer.c: a device by name and a mixer that renders nothing. The other functions are
-// what that server needs of a host with 32-bit guests.
-#include <math.h>
+// What the 64-bit runtime's audren:u server (runtime/ipc.c, audren.c) and its mixer (audio_mixer.c) need of a host with
+// 32-bit guests. The game's SDK talks to them as TotK's does.
 #include <string.h>
 
 #include "audren.h"
@@ -10,61 +7,6 @@
 #include "host.h"
 #include "nfp.h"
 #include "platform/platform.h"
-
-// ---- the mixer
-void audio_mixer_open(AudioRenderer *r) { (void)r; }
-void audio_mixer_set_running(AudioRenderer *r, int running) { (void)r, (void)running; }
-void audio_mixer_close(AudioRenderer *r) { (void)r; }
-void audio_mixer_update_routing(AudioRenderer *r, const uint8_t *splitters, uint32_t splitter_bytes, const uint8_t *mixes,
-                                uint32_t mix_bytes, int mix_count) {
-    (void)r, (void)splitters, (void)splitter_bytes, (void)mixes, (void)mix_bytes, (void)mix_count;
-}
-void audio_mixer_update_effects(AudioRenderer *r) { (void)r; }
-void audio_mixer_effect_result(AudioRenderer *r, int id, void *output, unsigned size) {
-    (void)r, (void)id;
-    memset(output, 0, size);
-}
-uint32_t audio_mixer_sink_written(AudioRenderer *r, int id) { (void)r, (void)id; return 0; }
-void audio_mixer_render(AudioRenderer *r, double seconds) { (void)r, (void)seconds; }
-int64_t audio_mixer_pace_ns(AudioRenderer *r, uint64_t now) { (void)r, (void)now; return -1; }   // the server's own timer
-
-uint64_t audio_voice_consumed(const AudioRenderer *r, ServerVoice *v, int frames) {
-    double at = v->fraction + (double)v->in.sample_rate * v->in.pitch / r->param.sample_rate * frames;
-    if (!isfinite(at) || at < 0) at = 0;
-    uint64_t whole = (uint64_t)at;
-    v->fraction = at - (double)whole;
-    return whole;
-}
-
-// ---- IAudioDevice: one stereo device that never changes
-static const char device_name[] = "AudioTvOutput";
-
-static void put_name(const IpcRequest *rq, IpcResponse *rs) {
-    int pointer = !(rq->nb && rq->b[0].size) && rq->nc && rq->c[0].size;     // the buffer is one of two kinds
-    IpcBuffer b = pointer ? rq->c[0] : rq->nb ? rq->b[0] : (IpcBuffer){0};
-    if (b.size < sizeof device_name) return;
-    char *to = ipc_guest(b.addr, b.size);
-    memset(to, 0, b.size);
-    memcpy(to, device_name, sizeof device_name);
-    if (pointer) rs->xout[rs->nxout++] = b;
-}
-
-void audio_device_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
-    static uint32_t change;                                // the event of a device change, never signalled
-    static float volume = 1;
-    switch (rq->cmd) {
-    case 0: case 6: { int32_t n = 1; put_name(rq, rs); IPC_OUT(rs, n); return; }            // ListAudioDeviceName
-    case 1: case 7: volume = IPC_ARG(rq, float, 0); return;                                 // SetAudioDeviceOutputVolume
-    case 2: case 8: IPC_OUT(rs, volume); return;                                            // GetAudioDeviceOutputVolume
-    case 3: case 10: put_name(rq, rs); return;                                              // GetActiveAudioDeviceName
-    case 4: case 11: case 12:                                                               // Query...SystemEvent
-        if (!change) change = kern_event_new();
-        rs->copy[rs->ncopy++] = kern_event_readable(change);
-        return;
-    case 5: { int32_t n = 2; IPC_OUT(rs, n); return; }                                      // GetActiveChannelCount
-    default: ipc_unimplemented(s, rq);
-    }
-}
 
 void nfp_user_manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) { (void)rs; ipc_unimplemented(s, rq); }
 

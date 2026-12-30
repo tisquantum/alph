@@ -23,6 +23,7 @@ void glyphs32_frame(void);
 void settings32_start(void);                               // settings32.c: alph.ini
 void settings32_frame(void);
 void movie32_bind(void);
+void movie32_frame(Cpu32 *c);                             // before each present: hands over the pictures that are due
 // Makes the SystemEventType at event one that the host signals through the returned handle.
 uint32_t host32_system_event(Cpu32 *c, uint32_t event, uint32_t clear_mode);
 void nvn32_bind(void);

@@ -128,10 +128,7 @@ static void skip_empty(AudioRenderer *r, ServerVoice *v) {
         v->loops_done = 0;
         v->index = (v->index + 1) & 3;
         r->empty_played++;
-        if (b->end_of_stream) {
-            v->played = 0;
-            break;
-        }
+        if (b->end_of_stream) v->played = 0;
     }
 }
 
@@ -366,10 +363,9 @@ static void advance_voice(AudioRenderer *r, ServerVoice *v) {
         v->offset = 0;
         v->loops_done = 0;
         v->index = (v->index + 1) & 3;
-        if (b->end_of_stream) {
-            v->played = 0;
-            break;
-        }
+        // The end of a stream only starts the count of played samples again; the next buffer goes on in the same frame.
+        // Pikmin 3 marks every block of its music so: waiting for the next frame put 64 samples of silence between them.
+        if (b->end_of_stream) v->played = 0;
         skip_empty(r, v);
     }
 }

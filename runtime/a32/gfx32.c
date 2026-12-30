@@ -281,4 +281,5 @@ void gfx32_start(const char *gpu) {
     const char *t = cfg_get("TOTK_TRACE");
     if (t && strstr(t, "gfx")) rt_trace |= RT_TRACE_GFX;
     if (t && strstr(t, "present")) rt_trace |= RT_TRACE_PRESENT;
+    if (t && strstr(t, "audio")) rt_trace |= RT_TRACE_AUDIO;
 }

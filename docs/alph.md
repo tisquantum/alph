@@ -26,16 +26,21 @@ Alph is a static recompilation of *Pikmin 3 Deluxe* (title `0100F4C009322000`, u
 | Services | `services32.c`, `fs32.c`, `devices32.c` | host versions of SDK functions, bound by symbol in the dispatch table |
 | Graphics | `nvn32.c`, `gfx32.c`, `tools/gen_nvn32.py` | the game's NVN calls go to the front end and Vulkan back end TotK uses, with its shader translator |
 | Input | `input32.c`, `glyphs32.c`, `settings32.c` | gamepads, keyboard and mouse through the TotK port's input code; rebindable; the prompts show the device in use |
-| Audio | `audio32.c` | the game's SDK talks to the repository's `audren:u`; the mixer is silent |
+| Audio | `audio32.c` | the game's SDK talks to the repository's `audren:u` and its mixer, as TotK's does |
+| Movies | `movie32.c`, `media_win.c` | the game's own player and MP4 reader, with Windows' H.264 and AAC decoders |
 | Run | `runtime/a32/boot32.c` | the title screen, the menus, the opening cutscenes and tutorials, and free walking in the first level |
 
-The title screen holds the game's own 30 frames per second, and 60 with `--interval 1` (measured on an RTX 5070 Ti). Two things the game does every frame are handled for that: it submits about 1,800 command buffers one by one, which `nvn32.c` holds back and submits together (`submit`); and it lays about 35 short-lived render targets over the same storage, whose images `vk_memory.c` keeps for the next request (`vk_image_keep_mib`, off for TotK). At 60 the game runs too fast: the title screen gives way to the opening movie after about 4,100 frames at either rate. `devices32.c` reports a 60 Hz display. Movies are skipped: `movie32.c` tells the game each one has ended as soon as it starts, until stage 3 plays them, so pages that show one keep a placeholder picture. Scripted play has gone as far as the first yellow Pikmin in the opening level.
-
-Known to be wrong: in the opening level the reddish grass on the cliffs is drawn as solid red squares.
+The title screen holds the game's own 30 frames per second, and 60 with `--interval 1` (measured on an RTX 5070 Ti). Two things the game does every frame are handled for that: it submits about 1,800 command buffers one by one, which `nvn32.c` holds back and submits together (`submit`); and it lays about 35 short-lived render targets over the same storage, whose images `vk_memory.c` keeps for the next request (`vk_image_keep_mib`, off for TotK). At 60 the game runs too fast: the title screen gives way to the opening movie after about 4,100 frames at either rate. `devices32.c` reports a 60 Hz display. Scripted play has gone as far as the first yellow Pikmin in the opening level.
 
 Save data is written in place, without the console's journal: `CommitSaveData` does nothing, so a crash while saving can leave a half-written save.
 
 Facts about the game the runtime depends on: it asks for a 0x60900000-byte root heap; it goes on without graphics, silently, unless the NVN API version is 53 with a minor of at least 312; it looks for the demo's save, and is told there is none; it never sets the NVN depth mode and relies on the default, near = -w; it sets up textures and samplers in temporaries, copies the objects and finalizes the temporaries.
+
+## Sound and movies
+
+The mixer is the one TotK uses (`runtime/audio_mixer.c`), with the settings `TOTK_VOLUME`, `TOTK_AUDIO_DEVICE` and the rest of [settings.md](settings.md). `TOTK_AUDIO=none` runs without a device, and `TOTK_AUDIO_DUMP=FILE` records the mix.
+
+`movie32.c` replaces `movie::Decoder` and `nn::audio`'s `AudioOut`, which only the movie player uses. The player shows one picture per game frame, whatever its time stamp says, so a picture is handed over when its time has come; the sound waits for the first picture, and the two then stay together. The movies need the decoders that come with Windows (Media Foundation). Windows N has them only with Microsoft's Media Feature Pack; without them a movie ends as soon as it starts.
 
 ## Controls
 
@@ -85,7 +90,7 @@ Each stage is needed by the ones after it.
 
 1. **Host layer for 32-bit guests.** Done as far as the opening level needs. `main` imports 639 functions; 194 are libc and libc++, which the lifted SDK provides itself. `nn::socket`, `nifm` and `ssl` beyond "no network" are left out until stage 9.
 2. **Graphics.** The NVN front end with 32-bit objects and arguments over the existing Vulkan back end and shader translator. Reaches the opening level at full speed.
-3. **Audio and movies.** `nn::audio` of SDK 8.2, and an H.264 decoder (Media Foundation on Windows; FFmpeg from MSYS2 is GPL and is never linked).
+3. **Audio and movies.** Done, see Sound and movies. FFmpeg from MSYS2 is GPL and is never linked.
 4. **Playable start to finish at the original 30 fps.** The reference for everything below.
 5. **Shader pre-compilation.** Enumerate the BFSHA variations at install, translate them and build the pipelines, as the TotK port does with its list.
 6. **Aspect ratios 16:10, 21:9, 2.4:1, 32:9.** Camera projection, culling, and Ui2d layouts anchored to the screen's edges.
