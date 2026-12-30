@@ -143,7 +143,7 @@ class Code:
                         call(t, a)
                 kind = writes_pc(w)
                 if kind == 'alu':
-                    targets = self._switch(a, w)
+                    targets = self._switch(a, w, jumps)
                     if targets is None:
                         self.odd.append((a, kind))
                     else:
@@ -200,7 +200,7 @@ class Code:
                 step += 1 << (w >> 7 & 31)
         return None
 
-    def _switch(self, a, w):
+    def _switch(self, a, w, jumps):
         if w & 0x0FE00FF0 != 0x00800000:           # add pc, rn, rm without shift
             return None
         pair = {w >> 16 & 15, w & 15}
@@ -224,8 +224,15 @@ class Code:
         if base is None:
             return None
         bound = None
-        for b in range(load[0] - 4, max(load[0] - 4 * 40, self.lo) - 1, -4):
-            v = self.word(b)
+        b = load[0]
+        for _ in range(40):
+            v = self.word(b - 4) if b > self.lo else PAD
+            if v == PAD or v >> 28 == COND_AL and (v & 0x0F000000 == 0x0A000000 or writes_pc(v) not in (None, 'blx')):
+                b = next((x for x, t in reversed(jumps) if t == b), None)   # not reached from above, but from here
+                if b is None:
+                    break
+                continue
+            b -= 4
             if v & 0x0FFFF000 == 0x03500000 | load[2] << 16:
                 bound = imm12(v) + 1
                 break

@@ -8,6 +8,7 @@ const char *cfg_get(const char *name);
 
 // Reads totk.ini once, from mem_init after the address space is claimed and before any setting is read. Logs the file, its key count, unknown keys and environment overrides.
 void cfg_init(void);
+extern const char *cfg_ini_name;   // the settings file next to the executable; set before cfg_init
 
 // Replaces the loaded keys with those of the file at path (tests). 1 when the file was read, 0 when missing.
 // Not thread-safe: nothing else may call cfg_get meanwhile.

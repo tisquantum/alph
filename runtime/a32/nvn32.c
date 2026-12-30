@@ -409,7 +409,16 @@ static void report_times(void) {
         rt32_log("frames %d to %llu: %.1f per second, the slowest took %.1f ms", SETTLED, (unsigned long long)n,
                  (double)(n - SETTLED) * 1e9 / (double)(last_ns - first_ns), (double)worst_ns / 1e6);
 }
+static void texture_initialize(Cpu32 *c) {                                   // (texture, const builder *)
+    uint32_t guest = c->r[0];
+    to_nvnTextureInitialize(c);
+    if (!c->r[0]) return;
+    const tex_t *t = host_find(guest, K_texture);
+    if (t && (uintptr_t)t->mem >> 32 == 0) glyphs32_texture((uint32_t)(uintptr_t)t->mem, t->d.width, t->d.height, (uint32_t)t->L.size);
+}
 static void present(Cpu32 *c) {
+    settings32_frame();
+    glyphs32_frame();
     to_nvnQueuePresentTexture(c);
     frame_times(__atomic_add_fetch(&presents, 1, __ATOMIC_RELAXED));
 }
@@ -424,7 +433,8 @@ static const struct { const char *name; Fn32 fn; } own[] = {
     {"nvnDeviceGetSeparateTextureHandle", separate_texture}, {"nvnDeviceGetSeparateSamplerHandle", separate_sampler},
     {"nvnWindowSetPresentInterval", present_interval},
     {"nvnWindowBuilderSetPresentInterval", present_interval_builder}, {"nvnQueuePresentTexture", present}, {"nvnMemoryPoolMapVirtual", map_virtual},
-    {"nvnQueueSubmitCommands", submit}, {"nvnSamplerInitialize", sampler_initialize}, {"nvnSamplerFinalize", nothing},
+    {"nvnQueueSubmitCommands", submit}, {"nvnSamplerInitialize", sampler_initialize}, {"nvnTextureInitialize", texture_initialize},
+    {"nvnSamplerFinalize", nothing},
 };
 #undef ADAPTER
 #define ADAPTER(name, ...) {#name, to_##name},

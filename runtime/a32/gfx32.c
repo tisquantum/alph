@@ -1,6 +1,6 @@
 // The services the 64-bit runtime's graphics layer (runtime/gfx_*.c, vk_*.c, nvn_api_*.c) expects from its host, for the
 // 32-bit runtime: logging, the virtual core hand-over, write tracking of the guest heap, and calls into parts this
-// program does not have (the game's menu, frame generation, the performance overlay), which answer "off".
+// program does not have (the menu, frame generation, the performance overlay), which answer "off".
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,7 +9,10 @@
 
 #include "cfg.h"
 #include "gfx.h"
+#include "gameplay_tweaks.h"
 #include "host.h"
+#include "input.h"
+#include "nvn_api.h"
 #include "loadwin.h"
 #include "platform/platform.h"
 #include "sha256.h"
@@ -92,28 +95,37 @@ void mem_heap_commit(uint64_t a, uint64_t n) { (void)a, (void)n; }
 void mem_heap_lazy_stats(uint64_t *a, uint64_t *b, uint64_t *c, uint64_t *d) { *a = *b = *c = *d = 0; }
 uint64_t mem_heap_uncommitted(void) { return 0; }
 
-// ---- pictures: --shot FILE at frame --frames N
+// ---- pictures: --shot FILE at frame --frames N, and with --every M one every M frames with its number before the suffix
 static const char *shot_path;
-static uint64_t shot_frame;
-void gfx32_shot(const char *path, uint64_t frame) { shot_path = path; shot_frame = frame; }
+static uint64_t shot_frame, shot_every;
+void gfx32_shot(const char *path, uint64_t frame, uint64_t every) { shot_path = path; shot_frame = frame; shot_every = every; }
+
+static void save_picture(const tex_t *t, const char *path) {
+    int f = t->d.format, bgra = f == NVN_FORMAT_BGRA8 || f == NVN_FORMAT_BGRA8_SRGB;
+    uint32_t w = t->d.width, h = t->d.height;
+    if (!bgra && f != NVN_FORMAT_RGBA8 && f != NVN_FORMAT_RGBA8_SRGB) rt_fatal("--shot: NVN format %#x", f);
+    uint8_t *px = malloc(4ull * w * h);
+    if (!px) rt_fatal("--shot: out of memory");
+    NVNcopyRegion r = {0, 0, 0, (int)w, (int)h, 1};
+    gfx_backend()->read_texels(t, NULL, &r, px, 4ull * w, 4ull * w * h);
+    for (uint64_t i = 0; i < 4ull * w * h; i += 4) {
+        if (bgra) { uint8_t b = px[i]; px[i] = px[i + 2]; px[i + 2] = b; }
+        px[i + 3] = 255;
+    }
+    rt_write_png(path, px, w, h);
+    free(px);
+}
 
 void rt_frame_presented(const tex_t *t, uint64_t n) {
-    if (!shot_frame || n != shot_frame) return;
-    if (shot_path) {
-        int f = t->d.format, bgra = f == NVN_FORMAT_BGRA8 || f == NVN_FORMAT_BGRA8_SRGB;
-        uint32_t w = t->d.width, h = t->d.height;
-        if (!bgra && f != NVN_FORMAT_RGBA8 && f != NVN_FORMAT_RGBA8_SRGB) rt_fatal("--shot: NVN format %#x", f);
-        uint8_t *px = malloc(4ull * w * h);
-        if (!px) rt_fatal("--shot: out of memory");
-        NVNcopyRegion r = {0, 0, 0, (int)w, (int)h, 1};
-        gfx_backend()->read_texels(t, NULL, &r, px, 4ull * w, 4ull * w * h);
-        for (uint64_t i = 0; i < 4ull * w * h; i += 4) {
-            if (bgra) { uint8_t b = px[i]; px[i] = px[i + 2]; px[i + 2] = b; }
-            px[i + 3] = 255;
-        }
-        rt_write_png(shot_path, px, w, h);
-        free(px);
+    if (shot_path && shot_every && n % shot_every == 0) {
+        const char *dot = strrchr(shot_path, '.');
+        int stem = dot ? (int)(dot - shot_path) : (int)strlen(shot_path);
+        char path[600];
+        snprintf(path, sizeof path, "%.*s%05llu.png", stem, shot_path, (unsigned long long)n);
+        save_picture(t, path);
     }
+    if (!shot_frame || n != shot_frame) return;
+    if (shot_path && !shot_every) save_picture(t, shot_path);
     GfxStats g = gfx_stats();
     rt_log("shot: frame %llu; NVN calls %llu, not implemented %llu, shader failures %llu, draws skipped %llu",
            (unsigned long long)n, (unsigned long long)g.nvn_calls, (unsigned long long)g.unimplemented,
@@ -128,6 +140,7 @@ double frame_step_limit_hz(void) { return 0; }
 double frame_step_now_s(void) { return 1.0 / 30; }
 void frame_step_present(uint64_t t, int interval) { (void)t, (void)interval; }
 int64_t frame_step_world_us(void) { return -1; }
+uint64_t frame_step_ticks(void) { return gfx_counters.frames; }   // the times of an input script are frames shown
 
 // ---- parts this program does not have
 void movie_tick(Cpu *c) { (void)c; }
@@ -148,7 +161,6 @@ uint64_t hostfn_register(const char *n, GuestFn f) { (void)n, (void)f; return 1;
 int flight_on;
 void prof_write(void) {}
 void playtime_save(void) {}
-void input_record_save(void) {}
 void fs_failed_summary(void) {}
 void fs_save_flush(void) {}
 void oe_push_message(uint32_t m) { (void)m; }
@@ -165,16 +177,60 @@ int menu_overlay_frame(uint64_t f, const MenuTarget *t, const char **shot) { (vo
 void menu_overlay_draw(VkCommandBuffer cb) { (void)cb; }
 void menu_vk_release(void) {}
 int menu_ui_open(const char *l) { (void)l; return 0; }
+int menu_is_open(void) { return 0; }
+void menu_toggle(void) {}
+void menu_perf_cycle(void) {}
 int menu_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *r) { (void)h, (void)m, (void)w, (void)l, (void)r; return 0; }
-int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *r) { (void)h, (void)m, (void)w, (void)l, (void)r; return 0; }
-void input_cursor_suspend(int on) { (void)on; }
-const char *input_prompts_folder(int p, const char *l) { (void)p, (void)l; return NULL; }
-uint32_t input_prompts_generation(void) { return 0; }
-int input_prompts_pick(const char *p, const char *l) { (void)p, (void)l; return 0; }
 void prompts_hud_draw(int g, uint32_t w, uint32_t h, uint8_t *d) { (void)g, (void)w, (void)h, (void)d; }
 int prompts_hud_match(uint32_t w, uint32_t h, const uint8_t *l) { (void)w, (void)h, (void)l; return -1; }
 int prompts_live_active(void) { return 0; }
 int romfs_shaped_prompts_ready(const char *f, unsigned w, unsigned h) { (void)f, (void)w, (void)h; return 0; }
+
+// Of the shared keyboard, mouse and gamepad code (runtime/input.c): what it does for one game's screens and camera
+float cam_speed_applied(void) { return 1; }
+int freecam_available(void) { return 0; }
+int freecam_state(void) { return FREECAM_OFF; }
+void freecam_cycle(void) {}
+void freecam_mouse(double r, double d) { (void)r, (void)d; }
+void freecam_pad(const FreecamPad *p) { (void)p; }
+void freecam_speed_click(int f) { (void)f; }
+void gameplay_tweaks_apply(uint64_t f, int a, uint64_t *b, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    (void)f, (void)a, (void)b, (void)lx, (void)ly, (void)rx, (void)ry;
+}
+int gameplay_tweaks_capture_needed(void) { return 0; }
+int gameplay_tweaks_map_zoom(void) { return 0; }
+void gameplay_tweaks_prepare_keys(uint8_t *d, uint64_t b) { (void)d, (void)b; }
+void gameplay_tweaks_reset(void) {}
+int gameplay_tweaks_strip_wheel(uint64_t b) { (void)b; return 0; }
+void gameplay_tweaks_wheel(double d, int c, int r) { (void)d, (void)c, (void)r; }
+int input_direct_mouse_active(void) { return 0; }
+int input_direct_mouse_enabled(void) { return 0; }
+void input_direct_mouse_radial(int32_t x, int32_t y, float s, float c[2], int32_t o[2]) {
+    (void)x, (void)y, (void)s, (void)c;
+    o[0] = o[1] = 0;
+}
+void input_direct_mouse_row(int32_t x, float s, uint64_t n, InputMouseRow *r, int32_t o[2]) {
+    (void)x, (void)s, (void)n, (void)r;
+    o[0] = o[1] = 0;
+}
+int input_direct_mouse_shake(void) { return 0; }
+int menu_cursor_camera(void) { return 0; }
+int menu_cursor_dialogue(void) { return 0; }
+int menu_cursor_map(void) { return 0; }
+int menu_cursor_menu(void) { return 0; }
+int menu_cursor_pointer(void) { return 0; }
+void menu_cursor_poll(uint64_t *b) { (void)b; }
+int menu_cursor_shortcut(void) { return 0; }
+int menu_cursor_strip(void) { return 0; }
+void prompts_live_poll(void) {}
+int quicksave_busy(void) { return 0; }
+void quicksave_keys(uint8_t *d, int a) { (void)d, (void)a; }
+int quicksave_on(void) { return 0; }
+int quicksave_poll(uint64_t *b, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    (void)b, (void)lx, (void)ly, (void)rx, (void)ry;
+    return 0;
+}
+void quicksave_request(int l) { (void)l; }
 
 void (*perf_gpu_stats)(PerfGpu *out);
 uint64_t perf_begin(void) { return 0; }
@@ -219,6 +275,7 @@ void gfx32_start(const char *gpu) {
     // Drawing that knows Tears of the Kingdom's scene stays off.
     _putenv_s("TOTK_SCENE_UPSCALER", "off");
     _putenv_s("TOTK_DLAA", "0");
+    cfg_ini_name = "alph.ini";
     cfg_init();
     vk_image_keep_mib = 512;
     const char *t = cfg_get("TOTK_TRACE");

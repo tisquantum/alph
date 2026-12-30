@@ -596,8 +596,8 @@ static void svc_locked(Thread *t, Cpu32 *c, uint32_t n) {
     case 0x19:                                             // CancelSynchronization
         o = thread_of(r[0]);
         r[0] = o ? 0 : R_BAD_HANDLE;
+        if (o) o->cancel = 1;                              // wait_sync takes it, now or at the thread's next wait
         if (o && o->wait == W_SYNC && !o->woke) wake(o, R_CANCELLED);
-        else if (o) o->cancel = 1;
         return;
     case 0x1A: {                                           // ArbitrateLock(owner, address, tag)
         uint32_t now = __atomic_load_n((uint32_t *)(uintptr_t)r[1], __ATOMIC_SEQ_CST);

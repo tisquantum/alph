@@ -1,7 +1,7 @@
 """Compile the C that recomp/a32/gen.py generated, with the 32-bit runtime and the graphics layer it shares with the
 64-bit one, into build/pikmin3/alph.exe.
 
-The Vulkan headers and the Vulkan Memory Allocator are fetched into toolchain/ on first use. The program needs the
+The Vulkan headers, the Vulkan Memory Allocator and SDL 3 are fetched into toolchain/ on first use. The program needs the
 shader translator next to it. --xlate builds it there with the .NET 10 SDK alone, as a self-contained program;
 tools/build_xlate.py makes the NativeAOT one, which starts faster but needs Visual Studio's build tools, and one found
 in build/xlate is copied.
@@ -13,17 +13,21 @@ Usage: build_alph.py [--gen generated/pikmin3] [--out build/pikmin3] [--jobs N] 
 """
 import argparse
 import hashlib
+import io
 import os
 import shutil
 import struct
 import subprocess
 import sys
+import tarfile
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import build_xlate
 from build_game import vma_include
+from make_release import PINS
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'runtime' / 'a32'
@@ -32,6 +36,7 @@ COMMON = RUNTIME.parent
 SHARED = sorted(f for pattern in ('nvn_*.c', 'gfx_*.c', 'vk_*.c', 'tex_*.c') for f in COMMON.glob(pattern)
                 if not f.stem.endswith(('_probe', '_sdl')))
 SHARED += [COMMON / f for f in ('audren.c', 'cfg.c', 'ipc.c', 'oom.c', 'rdoc.c', 'sha256.c', 'write_png.c', 'vk_vma.cpp',
+                                'cursor_art.c', 'input.c', 'input_map.c', 'input_win.c', 'motion_fusion.c', 'sdl_init.c',
                                 'platform/common.c', 'platform/win32.c')]
 TOOLCHAIN = ROOT / 'toolchain'
 VULKAN_HEADERS = ('https://github.com/KhronosGroup/Vulkan-Headers.git', 'v1.4.372')
@@ -50,6 +55,22 @@ def vulkan_headers():
         subprocess.run(['git', '-c', 'advice.detachedHead=false', 'clone', '-q', '--depth', '1', '-b', tag, url, str(path)],
                        check=True)
     return path / 'include'
+
+
+def sdl3():
+    """The upstream SDL release for MinGW that the installer uses too: its headers, import library and DLL."""
+    url, digest = PINS['sdl3-devel']
+    name = url.split('/')[-1]
+    path = TOOLCHAIN / 'sdl3' / name.removesuffix('-mingw.tar.gz').replace('-devel', '') / 'x86_64-w64-mingw32'
+    if not (path / 'bin' / 'SDL3.dll').is_file():
+        print(f'fetching {url} into {TOOLCHAIN / "sdl3"}')
+        with urllib.request.urlopen(url) as r:
+            data = r.read()
+        if hashlib.sha256(data).hexdigest() != digest:
+            sys.exit(f'{url}: not the pinned file')
+        with tarfile.open(fileobj=io.BytesIO(data)) as t:
+            t.extractall(TOOLCHAIN / 'sdl3', filter='data')
+    return path
 
 
 def vulkan_library(cc, out):
@@ -108,8 +129,10 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     calls = args.out / 'nvn32_calls.inc'
     subprocess.run([sys.executable, str(ROOT / 'tools' / 'gen_nvn32.py'), '--out', str(calls)], check=True)
+    sdl = sdl3()
     base = [*cc, *CFLAGS, f'-I{RUNTIME}', f'-I{COMMON}', f'-I{args.gen}', f'-I{args.out}',
-            '-DRT_CPU_LEVEL=3', f'-I{vulkan_headers()}', f'-I{vma_include()}', f'-I{COMMON / "third_party"}']
+            '-DRT_CPU_LEVEL=3', '-DALPH', f'-I{vulkan_headers()}', f'-I{vma_include()}', f'-I{sdl / "include"}',
+            f'-I{COMMON / "third_party"}']
     vulkan = vulkan_library([sys.executable, '-m', 'ziglang'], args.out)
     obj = args.out / 'obj'
     obj.mkdir(parents=True, exist_ok=True)
@@ -155,9 +178,10 @@ def main():
     rsp = args.out / 'link.rsp'
     rsp.write_text('\n'.join(f'"{o.as_posix()}"' for o in objects))
     exe = args.out / 'alph.exe'
-    r = subprocess.run([*(CXX.get(a, a) for a in cc), '-O2', '-g0', f'@{rsp}', str(vulkan), *LIBS, '-o', str(exe)], capture_output=True, text=True)
+    r = subprocess.run([*(CXX.get(a, a) for a in cc), '-O2', '-g0', f'@{rsp}', str(vulkan), str(sdl / 'lib' / 'libSDL3.dll.a'), *LIBS, '-o', str(exe)], capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stderr[:4000])
+    shutil.copy2(sdl / 'bin' / 'SDL3.dll', args.out / 'SDL3.dll')
     print(f'{exe}: {exe.stat().st_size / 1e6:.0f} MB')
     if args.xlate:
         translator(args.out)

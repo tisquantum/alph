@@ -1578,6 +1578,7 @@ int cfg_save_to(const char *path) {
     return ok;
 }
 
+const char *cfg_ini_name = "totk.ini";
 static char ini_path[1024];
 
 static int find_ini(void) {
@@ -1586,8 +1587,8 @@ static int find_ini(void) {
     if (!plat_exe_path(path, sizeof path)) return 0;
     char *cut = plat_last_sep(path);
     if (!cut) cut = strrchr(path, '/');
-    if (!cut || cut + 10 >= path + sizeof path) return 0;
-    strcpy(cut + 1, "totk.ini");
+    if (!cut || cut + 2 + strlen(cfg_ini_name) >= path + sizeof path) return 0;
+    strcpy(cut + 1, cfg_ini_name);
     snprintf(ini_path, sizeof ini_path, "%s", path);
     return 1;
 }

@@ -1081,15 +1081,17 @@ static int32_t shake_stick(int held) {
 //  - in a menu with the game's focus box (the inventory, shops, Options, the save list; menu_cursor_menu) it steps the
 //    focus: the left stick's y, away from the player up;
 //  - in the Purah Pad's camera (menu_cursor_camera) it zooms: the D-pad's up (away from the player, in) or down, the
-//    buttons its guide shows for the zoom.
+//    buttons its guide shows for the zoom;
+//  - in Pikmin 3 Deluxe (ALPH), everywhere, it steps who is thrown next: L away from the player, R towards the player.
 // Each notch is a full-tilt pulse with neutral after it (wheel_timing), so the game sees one notch as one step, and a
 // fast scroll's notches wait their turn (at most WHEEL_QUEUE); a turn the other way drops them. A strip's pulse is the
 // mouse's (input_direct_mouse_row: 32 ms each way); a menu takes the stick on its own update, a frame of the game's
 // 30 Hz or less, so its pulse covers two. Elsewhere, and while the settings menu is open, the notches are dropped.
-enum { WHEEL_NONE, WHEEL_MAP, WHEEL_STRIP, WHEEL_MENU, WHEEL_CAMERA };
+enum { WHEEL_NONE, WHEEL_MAP, WHEEL_STRIP, WHEEL_MENU, WHEEL_CAMERA, WHEEL_SHOULDERS };
 static const struct { uint64_t pulse_ns, gap_ns; } wheel_timing[] = {
     [WHEEL_MAP] = {100000000ull, 50000000ull}, [WHEEL_STRIP] = {32000000ull, 32000000ull},
-    [WHEEL_MENU] = {70000000ull, 50000000ull}, [WHEEL_CAMERA] = {100000000ull, 50000000ull}};
+    [WHEEL_MENU] = {70000000ull, 50000000ull}, [WHEEL_CAMERA] = {100000000ull, 50000000ull},
+    [WHEEL_SHOULDERS] = {70000000ull, 50000000ull}};
 #define WHEEL_QUEUE 4
 #define WHEEL_GAP_NS 300000000ull   // a menu's focus gap (a tab switch): queued notches wait this long for its next screen
 
@@ -1144,11 +1146,15 @@ static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2]) {
                 : menu_cursor_camera() ? WHEEL_CAMERA
                 : menu_cursor_menu()   ? WHEEL_MENU
                                        : WHEEL_NONE;
+#ifdef ALPH
+    where = WHEEL_SHOULDERS;
+#endif
     if (where == WHEEL_MAP && gameplay_tweaks_map_zoom()) where = WHEEL_NONE;
     else if (where == WHEEL_STRIP && gameplay_tweaks_strip_wheel(b)) where = WHEEL_NONE;
     int32_t v = wheel_stick(notches, where);
     if (!v) return;
-    if (where == WHEEL_CAMERA) *bp |= 1ull << (v > 0 ? B_UP : B_DOWN);
+    if (where == WHEEL_SHOULDERS) *bp |= 1ull << (v > 0 ? B_L : B_R);
+    else if (where == WHEEL_CAMERA) *bp |= 1ull << (v > 0 ? B_UP : B_DOWN);
     else if (where == WHEEL_MAP) pick(&sr[0], &sr[1], 0, v);
     else if (where == WHEEL_STRIP) pick(&sr[0], &sr[1], -v, 0);
     else pick(&sl[0], &sl[1], 0, v);

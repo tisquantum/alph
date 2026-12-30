@@ -263,7 +263,7 @@ static DWORD WINAPI main_thread(void *arg) {
 
 int main(int argc, char **argv) {
     const char *dir = "generated/pikmin3", *romfs = NULL, *save = "build/pikmin3/save", *gpu = NULL, *shot = NULL;
-    uint64_t frames = 0;
+    uint64_t frames = 0, every = 0;
     int test = 0, bare = 0;                     // --bare: no host services, so the run ends at the first one the guest asks for
     DWORD limit = INFINITE;
     for (int i = 1; i < argc; i++) {
@@ -275,6 +275,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--save") && i + 1 < argc) save = argv[++i];
         else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = strtoull(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--every") && i + 1 < argc) every = strtoull(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--input") && i + 1 < argc) _putenv_s("TOTK_INPUT_SCRIPT", argv[++i]);
         else if (!strcmp(argv[i], "--interval") && i + 1 < argc) nvn32_interval = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--profile") && i + 1 < argc) prof32_start(argv[++i], 15000);
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
@@ -282,7 +284,8 @@ int main(int argc, char **argv) {
         else dir = argv[i];
     }
     if (!test && !bare && !romfs) {
-        fputs("usage: alph --romfs DIR [--save DIR] [--gpu null] [--frames N [--shot FILE.png]] [--seconds N] [--trace]\n"
+        fputs("usage: alph --romfs DIR [--save DIR] [--gpu null] [--frames N [--shot FILE.png [--every M]]]\n"
+              "            [--input SCRIPT] [--interval N] [--profile FILE] [--seconds N] [--trace]\n"
               "            [--bare] [--kernel-test] [--dump DIR] [generated dir]\n", stderr);
         return 2;
     }
@@ -298,9 +301,12 @@ int main(int argc, char **argv) {
     if (!bare) {
         services32_bind();
         devices32_bind();
+        input32_bind();
+        movie32_bind();
         nvn32_bind();
         gfx32_start(gpu);
-        gfx32_shot(shot, frames);
+        settings32_start();
+        gfx32_shot(shot, frames, every);
         fs32_bind(romfs, save);
     }
     HANDLE t = CreateThread(NULL, 64u << 20, main_thread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);

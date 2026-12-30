@@ -17,6 +17,14 @@ void host32_return_1(Cpu32 *c);
 
 void services32_bind(void);
 void devices32_bind(void);
+void input32_bind(void);
+void glyphs32_texture(uint32_t mem, uint32_t w, uint32_t h, uint32_t size);   // glyphs32.c: a texture was set up
+void glyphs32_frame(void);
+void settings32_start(void);                               // settings32.c: alph.ini
+void settings32_frame(void);
+void movie32_bind(void);
+// Makes the SystemEventType at event one that the host signals through the returned handle.
+uint32_t host32_system_event(Cpu32 *c, uint32_t event, uint32_t clear_mode);
 void nvn32_bind(void);
 uint64_t nvn32_presents(void);       // frames the game has shown
 void nvn32_report(void);
