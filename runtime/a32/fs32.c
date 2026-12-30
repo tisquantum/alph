@@ -1,4 +1,4 @@
-// nn::fs on the host: the game's extracted romfs folder, read-only, and one save folder.
+// nn::fs on the host: the game's extracted romfs folder, read-only, and the save folder (save32.c).
 //
 // A guest path is "mount:/path". Handles are small numbers from a table; the SDK passes FileHandle and DirectoryHandle
 // by value in one register. Names are looked up through the OS, so on Windows they ignore case, unlike the console.
@@ -168,6 +168,7 @@ static void write_file(Cpu32 *c) {                         // (FileHandle, int64
     uint32_t buf = arg_stack(c, 0), size = arg_stack(c, 1), option = arg_stack(c, 2);
     if (!(o->mode & MODE_WRITE)) { c->r[0] = E_READ_ONLY; return; }
     kern32_away();
+    save32_changed(o->path);
     int ok = !size || plat_file_pwrite(o->file, (const void *)(uintptr_t)buf, size, off) == size;
     if (ok && option && ld_u32(option) & 1) ok = plat_file_fsync(o->file);
     kern32_back();
@@ -177,7 +178,9 @@ static void write_file(Cpu32 *c) {                         // (FileHandle, int64
 static void flush_file(Cpu32 *c) { c->r[0] = plat_file_fsync(open_get(c->r[0], K_FILE)->file) ? 0 : E_IO; }
 
 static void set_file_size(Cpu32 *c) {
-    c->r[0] = result_of(plat_file_set_size(open_get(c->r[0], K_FILE)->file, arg_pair(c, 2)));
+    Open *o = open_get(c->r[0], K_FILE);
+    save32_changed(o->path);
+    c->r[0] = result_of(plat_file_set_size(o->file, arg_pair(c, 2)));
 }
 
 static void get_file_size(Cpu32 *c) {                      // (int64 *out, FileHandle)
@@ -196,6 +199,7 @@ static void create_file(Cpu32 *c) {                        // (path, int64 size)
         PlatFile *f = plat_fs_create(path, &err);
         e = f ? result_of(plat_file_set_size(f, size)) : result_of(err);
         if (f) plat_file_close(f);
+        if (!e) save32_changed(path);
     }
     rt32_log("fs: create %s, %llu bytes: %#x", guest_str(c->r[0]), (unsigned long long)size, e);
     c->r[0] = e;
@@ -206,7 +210,12 @@ static void on_path(Cpu32 *c, int (*fn)(const char *path)) {
     uint32_t e = resolve_write(guest_str(c->r[0]), path);
     c->r[0] = e ? e : result_of(fn(path));
 }
-static void delete_file(Cpu32 *c) { on_path(c, plat_fs_unlink); }
+static int delete_changed(const char *path) {
+    int e = plat_fs_unlink(path);
+    if (e == PLAT_FS_OK) save32_changed(path);
+    return e;
+}
+static void delete_file(Cpu32 *c) { on_path(c, delete_changed); }
 static void create_directory(Cpu32 *c) { on_path(c, plat_fs_mkdir); }
 static void delete_directory(Cpu32 *c) { on_path(c, plat_fs_rmdir); }
 
@@ -214,7 +223,9 @@ static void rename_entry(Cpu32 *c) {
     char from[PLAT_PATH_MAX], to[PLAT_PATH_MAX];
     uint32_t e = resolve_write(guest_str(c->r[0]), from);
     if (!e) e = resolve_write(guest_str(c->r[1]), to);
-    c->r[0] = e ? e : result_of(plat_fs_rename(from, to, 1));
+    if (!e) e = result_of(plat_fs_rename(from, to, 1));
+    if (!e) { save32_changed(from); save32_changed(to); }
+    c->r[0] = e;
 }
 
 static void get_entry_type(Cpu32 *c) {                     // (DirectoryEntryType *out, path): 0 directory, 1 file
@@ -301,6 +312,13 @@ static void mount_save(Cpu32 *c) { c->r[0] = mount(guest_str(c->r[0]), save_dir,
 // Another title's save: the game looks for the demo's, to carry its progress over. There is none.
 static void mount_other_save(Cpu32 *c) { c->r[0] = E_NO_TARGET; }
 
+static void commit(Cpu32 *c) {
+    kern32_away();
+    int ok = save32_commit();
+    kern32_back();
+    c->r[0] = ok ? 0 : E_IO;
+}
+
 static void unmount(Cpu32 *c) {
     plat_mutex_lock(&L);
     for (int i = 0; i < MAX_MOUNT; i++)
@@ -310,10 +328,9 @@ static void unmount(Cpu32 *c) {
 
 void fs32_bind(const char *romfs, const char *save) {
     rom_dir = romfs;
-    save_dir = save;
+    save_dir = save32_open(save);
     trace = getenv("ALPH_TRACE_FS") != NULL;
     if (!plat_dir_exists(romfs)) rt32_fatal("no romfs folder at %s", romfs);
-    plat_file_mkdir_p(save);
     static const struct { const char *symbol; Fn32 fn; } table[] = {
         {"_ZN2nn2fs24InitializeForApplicationEv", host32_return_0},
         {"_ZN2nn2fs28SetLocalApplicationAccessLogEb", host32_return_0},
@@ -326,8 +343,8 @@ void fs32_bind(const char *romfs, const char *save) {
         {"_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3UidE", mount_other_save},
         {"_ZN2nn2fs18IsSaveDataExistingENS_13ApplicationIdERKNS_7account3UidE", host32_return_0},
         {"_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", host32_return_0},
-        {"_ZN2nn2fs6CommitEPKc", host32_return_0},          // files are written in place
-        {"_ZN2nn2fs14CommitSaveDataEPKc", host32_return_0},
+        {"_ZN2nn2fs6CommitEPKc", commit},
+        {"_ZN2nn2fs14CommitSaveDataEPKc", commit},
         {"_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", open_file},
         {"_ZN2nn2fs9CloseFileENS0_10FileHandleE", close_file},
         {"_ZN2nn2fs8ReadFileEPjNS0_10FileHandleExPvj", read_file_n},

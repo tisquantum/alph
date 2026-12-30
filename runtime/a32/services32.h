@@ -20,6 +20,7 @@ void devices32_bind(void);
 void input32_bind(void);
 void glyphs32_texture(uint32_t mem, uint32_t w, uint32_t h, uint32_t size);   // glyphs32.c: a texture was set up
 void glyphs32_frame(void);
+int screen32_take_clear(void);        // 1 once after a movie moved to the middle of a picture of another shape
 void settings32_start(void);                               // settings32.c: alph.ini
 void settings32_frame(void);
 void movie32_bind(void);
@@ -30,6 +31,10 @@ void nvn32_bind(void);
 uint64_t nvn32_presents(void);       // frames the game has shown
 void nvn32_report(void);
 extern int nvn32_interval;
+void test32_frame(void);             // boot32.c, --progress
 void prof32_start(const char *file, uint64_t after_ms);   // prof32.c, --profile
 void prof32_write(void);
+const char *save32_open(const char *dir);   // save32.c: the folder the game works in, a copy of dir
+void save32_changed(const char *path);
+int save32_commit(void);                    // 1 on success
 void fs32_bind(const char *romfs, const char *save);

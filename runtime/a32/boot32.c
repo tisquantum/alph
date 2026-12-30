@@ -249,10 +249,55 @@ static void load_images(const char *dir) {
     }
 }
 
+// --course: a new game starts in another area (mapA to mapE). For tests: the story has not got there.
+static void rename_course(const char *to) {
+    static const char first[] = "\0mapC";       // the string and the end of the one before it
+    const Rt32Module *m = rt32_modules;
+    while (strcmp(m->name, "main")) m++;
+    char *p = (char *)(uintptr_t)(m->base + m->rodata), *end = (char *)(uintptr_t)(m->base + m->data);
+    if (strlen(to) != 4) rt32_fatal("--course %s: a name like mapA", to);
+    int n = 0;
+    for (; p + sizeof first <= end; p++)
+        if (!memcmp(p, first, sizeof first)) memcpy(p + 1, to, 4), n++;
+    rt32_log("boot: mapC is %s, in %d places", to, n);
+}
+
+// --progress: a new game starts that far in the story (10 at the start, 140 at the end). The game's state is at
+// *STATE: the mode at +0x2f0 (0 for the story) and the progress at +0x330.
+#define STATE 0x1ea24bc
+static int test_progress;
+
+void test32_frame(void) {
+    static uint32_t state;
+    if (!test_progress) return;
+    if (!state) {
+        const Rt32Module *m = rt32_modules;
+        while (strcmp(m->name, "main")) m++;
+        state = m->base + STATE;
+    }
+    uint32_t game = ld_u32(state);
+    if (!game || ld_u32(game + 0x2f0)) return;
+    // The game sets the start's progress when a new save is made and again, after a reset, when the prologue ends.
+    static uint32_t was, starts;
+    uint32_t now = ld_u32(game + 0x330);
+    starts += now == 10 && was != 10;
+    was = now;
+    if (starts < 2 || now != 10) return;
+    st_u32(game + 0x330, (uint32_t)test_progress);
+    rt32_log("boot: the story's progress is %d", test_progress);
+    test_progress = 0;
+}
+
 static void guest_main(Cpu32 *c) {
     uint32_t inits = rt32_host_function("run_inits", run_inits), finis = rt32_host_function("run_finis", run_finis);
     rt32_call(c, SYM_START, kern32_main_handle(), 0, inits, finis);
     rt32_log("boot: nn::init::Start returned");
+}
+
+// The shaders and pipelines recorded in earlier runs are made ready while the game loads its modules; it waits for them.
+static void prewarm(void *arg) {
+    (void)arg;
+    vk_pipeline_prewarm();
 }
 
 static DWORD WINAPI main_thread(void *arg) {
@@ -262,17 +307,22 @@ static DWORD WINAPI main_thread(void *arg) {
 }
 
 int main(int argc, char **argv) {
-    const char *dir = "generated/pikmin3", *romfs = NULL, *save = "build/pikmin3/save", *gpu = NULL, *shot = NULL;
+    const char *dir = "generated/pikmin3", *romfs = NULL, *save = "build/pikmin3/save", *gpu = NULL, *shot = NULL, *course = NULL;
     uint64_t frames = 0, every = 0;
-    int test = 0, bare = 0;                     // --bare: no host services, so the run ends at the first one the guest asks for
+    int test = 0, bare = 0, shaders = 0;                     // --bare: no host services, so the run ends at the first one the guest asks for
     DWORD limit = INFINITE;
+    PlatThread *warm = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace")) rt32_trace_svc = 1;
         else if (!strcmp(argv[i], "--bare")) bare = kern32_no_services = 1;
         else if (!strcmp(argv[i], "--kernel-test")) test = 1;
+        else if (!strcmp(argv[i], "--prepare-shaders")) shaders = 1;
+        else if (!strcmp(argv[i], "--warm-shaders")) shaders = 2;
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump_dir = argv[++i];
         else if (!strcmp(argv[i], "--romfs") && i + 1 < argc) romfs = argv[++i];
         else if (!strcmp(argv[i], "--save") && i + 1 < argc) save = argv[++i];
+        else if (!strcmp(argv[i], "--course") && i + 1 < argc) course = argv[++i];
+        else if (!strcmp(argv[i], "--progress") && i + 1 < argc) test_progress = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = strtoull(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--every") && i + 1 < argc) every = strtoull(argv[++i], NULL, 10);
@@ -283,15 +333,24 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) limit = 1000 * (DWORD)atoi(argv[++i]);
         else dir = argv[i];
     }
+    if (shaders) {                              // tools/alph_shaders.py
+        plat_timer_1ms();
+        gfx32_start(NULL);
+        return shaders == 1 ? vk_pipeline_prepare_shaders() : vk_pipeline_warm_shaders();
+    }
     if (!test && !bare && !romfs) {
         fputs("usage: alph --romfs DIR [--save DIR] [--gpu null] [--frames N [--shot FILE.png [--every M]]]\n"
-              "            [--input SCRIPT] [--interval N] [--profile FILE] [--seconds N] [--trace]\n"
-              "            [--bare] [--kernel-test] [--dump DIR] [generated dir]\n", stderr);
+              "            [--input SCRIPT] [--interval N] [--profile FILE] [--seconds N] [--course mapA]\n"
+              "            [--progress N] [--trace]\n"
+              "            [--bare] [--kernel-test] [--dump DIR] [generated dir]\n"
+              "       alph --prepare-shaders | --warm-shaders\n", stderr);
         return 2;
     }
     plat_timer_1ms();
     load_symbols(dir);
     load_images(dir);
+    screen32_start(0);
+    if (course) rename_course(course);
     map(TLS_ADDR, TLS_REGION_SIZE, MEM_RESERVE | MEM_COMMIT);
     map(STACK_ADDR, STACK_SIZE, MEM_RESERVE | MEM_COMMIT);
     if (!plat_mem_reserve(STACK_REGION, STACK_REGION_SIZE, 0) || !plat_mem_reserve(HEAP_ADDR, HEAP_MAX, 1))
@@ -306,9 +365,13 @@ int main(int argc, char **argv) {
         nvn32_bind();
         gfx32_start(gpu);
         settings32_start();
+        screen32_start(1);
+        vk_pipeline_async_enable();
+        warm = plat_thread_new(prewarm, NULL, "prewarm");
         gfx32_shot(shot, frames, every);
         fs32_bind(romfs, save);
     }
+    if (warm) plat_thread_join(warm);
     HANDLE t = CreateThread(NULL, 64u << 20, main_thread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (WaitForSingleObject(t, limit) == WAIT_TIMEOUT) rt32_fatal("the time limit of the run is over");
     return 0;

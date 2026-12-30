@@ -6,6 +6,7 @@ Output, under --out:
   layout.h            module bases, sizes, entry points and the symbols the host needs
   <mod>_NNNN.c        one `void f_<address>(Cpu32 *c)` per guest function
   <mod>_table.c       {address, function} pairs in address order, for rt32_dispatch
+  screen.c            the literals that hold the size of the picture (screen.py), for the runtime to rewrite
   <mod>.img           the module's memory image, relocated to its base and linked against the other modules
   manifest.json       counts, the sites lifted as traps, and the symbols no module defines
 
@@ -29,6 +30,7 @@ from check_content import GENERATED_MARKER  # noqa: E402
 from discover import COND_AL, Code, branch_target, writes_pc  # noqa: E402
 from image import DT_FINI, DT_INIT, R_ARM_ABS32, R_ARM_GLOB_DAT, R_ARM_JUMP_SLOT, R_ARM_RELATIVE, Nso32  # noqa: E402
 from lift import Unsupported, cond, hx, lift  # noqa: E402
+import screen  # noqa: E402
 
 FIRST_BASE, ALIGN = 0x02000000, 0x200000
 ORDER = ('main', 'subsdk0', 'sdk')                 # Horizon's load order, which is also the symbol lookup order
@@ -47,6 +49,7 @@ class Module:
         self.nso = Nso32(str(path))
         self.code = Code(self.nso)
         self.start_set = set(self.code.starts)
+        self.screen = name == 'main' and screen.check(self.code)
 
     def function(self, i, calls, stats):
         """C of function i. calls collects the addresses it names; stats counts trap sites by reason."""
@@ -107,7 +110,9 @@ class Module:
             return wrap(f'c->r[14] = {hx(base + a + 4)}; f_{base + t:x}(c);'), True
         kind = writes_pc(w)
         try:
-            s = lift(w, base + a)
+            s = screen.lift(a, w) if self.screen and a in screen.CODE else lift(w, base + a)
+            if self.screen and a in screen.HOOKS:
+                s = f'{screen.HOOKS[a][0]}(c); {s}'
         except Unsupported as e:
             stats[f'{e}{"" if always else " (conditional)"}'] += 1
             return wrap(f'rt32_trap(c, {hx(base + a)}, {hx(w)});' + (' return;' if kind == 'undef' else '')), \
@@ -196,7 +201,7 @@ def main():
         print(f'{name}: base {m.base:#x}, {len(m.code.starts)} functions, {n} files', flush=True)
 
     table, undefined = link(mods, args.out)
-    stats, written, total = Counter(), {'layout.h'}, 0
+    stats, written, total = Counter(), {'layout.h', 'screen.c'}, 0
     with mp.Pool(args.jobs) as pool:
         for name, size, s in pool.imap_unordered(emit, tasks):
             written.add(name)
@@ -213,6 +218,15 @@ def main():
     for old in args.out.glob('*.c'):
         if old.name not in written:
             old.unlink()
+
+    main_mod = next((m for m in mods if m.name == 'main'), None)
+    sites = sorted(screen.LITERALS.items()) if main_mod and main_mod.screen else []
+    if main_mod and not sites:
+        print('main: not the version recomp/a32/screen.py knows; the picture stays 16:9')
+    (args.out / 'screen.c').write_text(
+        header('literals of the picture size') + '#include "cpu32.h"\n#include "runtime32.h"\n'
+        + 'const Rt32Literal rt32_screen_literals[] = {\n'
+        + ''.join(f'{{{main_mod.base + a:#x}u, {screen.KINDS.index(k)}}},\n' for a, k in sites) + '{0, 0}};\n')
 
     lines = [header('module layout'), '#pragma once', f'#define HOST_WINDOW {HOST_WINDOW:#x}u',
              f'#define SYM_START {table[START]:#x}u', '#define MODULES(X) \\']

@@ -17,7 +17,6 @@ The key is sha256(control[:0x880] + code), as in MNG. Needs Python 3.14 (compres
     .venv-py314\\Scripts\\python tools\\shader_census.py --version v121 --translate
 """
 import argparse
-import compression.zstd as zstd
 import concurrent.futures
 import hashlib
 import json
@@ -32,6 +31,11 @@ from collections import defaultdict
 from pathlib import Path
 
 import lz4.block
+
+try:
+    import compression.zstd as zstd   # Python 3.14; the parsers alone (tools/alph_shaders.py) run without it
+except ImportError:
+    zstd = None
 
 ROOT = Path(__file__).resolve().parent.parent
 XLATE = ROOT / 'build' / 'xlate' / ('totk_xlate.exe' if os.name == 'nt' else 'totk_xlate')
@@ -78,7 +82,13 @@ def sarc(data):
     return result
 
 
-def bnsh_shaders(data):
+def control_bytes(control):
+    """Bytes of a control section that are its own, by its NVN minor version (gfx_shader.c control_bytes)."""
+    minor = struct.unpack_from('<I', control, 8)[0]
+    return 0x7d0 if minor <= 8 else 0x7d1 if minor <= 13 else {14: 0x848, 15: 0x850}.get(minor, 0x880)
+
+
+def bnsh_shaders(data, short=False):
     """BNSH absolute offsets are relative to each embedded BNSH, not BFSHA."""
     if data[:4] != b'BNSH' or checked(data, 12, 2) != b'\xff\xfe' or checked(data, 96, 4) != b'grsc':
         raise ValueError('unsupported BNSH header')
@@ -97,7 +107,9 @@ def bnsh_shaders(data):
             control = checked(data, control_off, control_size)
             code = checked(data, code_off, code_size)
             if len(control) < 0x880:
-                continue   # the SDK utility BNSH uses an older, shorter control layout
+                if not short:
+                    continue   # the SDK utility BNSH uses an older, shorter control layout
+                control = control[:control_bytes(control)].ljust(0x880, b'\0')
             control = control[:0x880]   # some are 0x88c; NVN and the runtime's key read 0x880
             if control[:4] != CONTROL_MAGIC:
                 raise ValueError('NVN control section without its magic')
@@ -108,7 +120,7 @@ def bnsh_shaders(data):
             yield digest(control + code[:length]), stage, control, code[:length]
 
 
-def sharcb_shaders(data, rejected):
+def sharcb_shaders(data, rejected, sizes=(0x880, 0x88c)):
     """agl shader packages (.sharcb, magic BAHS): records <u64 code offset in the pool, u32 control size (0x880 or
     0x88c), i32 offset of the control from the record>; a record may reuse an earlier record's control.
 
@@ -126,7 +138,7 @@ def sharcb_shaders(data, rejected):
     if not 32 <= start <= pool or pool + pool_size > len(data):
         raise ValueError('agl shader package layout outside the file')
     seen = set()
-    for size in (b'\x80\x08\x00\x00', b'\x8c\x08\x00\x00'):
+    for size in (struct.pack('<I', s) for s in sizes):
         at = start
         while (at := data.find(size, at, pool)) >= 0:
             record, at = at - 8, at + 4
@@ -140,6 +152,7 @@ def sharcb_shaders(data, rejected):
             if control[:4] != CONTROL_MAGIC:
                 rejected[0] += 1
                 continue
+            control = control[:control_bytes(control)].ljust(0x880, b'\0')
             c1, length = struct.unpack_from('<II', control, 0x700)
             stage = STAGE_IDS.get(struct.unpack_from('<I', control, 0x714)[0])
             if not stage or not 0 < length <= pool_size - code_off or c1 > length:

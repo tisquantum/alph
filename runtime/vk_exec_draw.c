@@ -6977,6 +6977,8 @@ static void bind_index(VkExec *ex, const void *data, uint64_t bytes, VkIndexType
     ex->recorded++;
 }
 
+static const uint8_t quad_corner[6] = {0, 1, 2, 0, 2, 3};   // a quad's two triangles
+
 static void op_draw(VkExec *ex, const p_draw *d) {
     VkExecDraw *D = ex->draw;
     D->c0_binst = (uint32_t)d->base_instance;
@@ -6988,8 +6990,7 @@ static void op_draw(VkExec *ex, const p_draw *d) {
         uint32_t *ix = malloc(sizeof *ix * 6 * q);
         if (!ix) rt_fatal("vk: out of memory");
         for (uint32_t i = 0; i < q; i++) {
-            uint32_t v = first + 4 * i, k[6] = {0, 1, 2, 0, 2, 3};
-            for (int j = 0; j < 6; j++) ix[6 * i + j] = v + k[j];
+            for (int j = 0; j < 6; j++) ix[6 * i + j] = first + 4 * i + quad_corner[j];
         }
         bind_index(ex, ix, sizeof *ix * 6 * q, VK_INDEX_TYPE_UINT32);
         free(ix);
@@ -7038,6 +7039,27 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     uint64_t bytes = (uint64_t)d->count * isize[d->itype];
     VkMemSpan sp;
     if (!vk_mem_resolve(d->ibuf, bytes, &sp)) return warn_once(W_INDEX, "index buffer %#llx is not backed: draws with it are skipped", (unsigned long long)d->ibuf);
+    if (d->prim == NVN_DRAW_PRIMITIVE_QUADS) {   // two triangles each, from the indices (host-readable backing only)
+        if (sp.alloc) return warn_once(W_INDEX, "indexed quads with indices in device-local memory: draw skipped");
+        uint32_t q = (uint32_t)d->count / 4;
+        if (!q) return;
+        vk_mem_count(sp.cls, VK_MUSE_CPU_READ, bytes);
+        vk_mem_count(VK_MCLS_SCRATCH, VK_MUSE_IB, sizeof(uint32_t) * 6 * q);
+        uint32_t *ix = malloc(sizeof *ix * 6 * q);
+        if (!ix) rt_fatal("vk: out of memory");
+        const uint8_t *from = (const uint8_t *)(uintptr_t)d->ibuf;
+        for (uint32_t i = 0; i < 6 * q; i++) {
+            uint32_t at = i / 6 * 4 + quad_corner[i % 6];
+            ix[i] = 0;
+            memcpy(&ix[i], from + at * isize[d->itype], isize[d->itype]);
+        }
+        bind_index(ex, ix, sizeof *ix * 6 * q, VK_INDEX_TYPE_UINT32);
+        free(ix);
+        vkCmdDrawIndexed(ex->cb, 6 * q, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
+                         (uint32_t)d->base_instance);
+        ex->recorded++;
+        return;
+    }
     if (d->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE) {   // no uint8 index type here: widen (host-readable backing only)
         if (sp.alloc) return warn_once(W_INDEX, "byte indices in device-local memory: draw skipped");
         vk_mem_count(sp.cls, VK_MUSE_CPU_READ, bytes);
@@ -7074,6 +7096,7 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     D->c0_binst = 0;
     if (d->itype != NVN_INDEX_TYPE_UNSIGNED_SHORT && d->itype != NVN_INDEX_TYPE_UNSIGNED_INT)
         return warn_once(W_INDEX, "indirect draw with index type %d: skipped", d->itype);
+    if (d->prim == NVN_DRAW_PRIMITIVE_QUADS) return warn_once(W_INDIRECT, "indirect indexed quads are not replayed: draws skipped");
     VkMemSpan ib, ip;
     if (!vk_mem_resolve(d->ind, sizeof(VkDrawIndexedIndirectCommand), &ip) || ip.offset % 4)
         return warn_once(W_INDIRECT, "indirect draw arguments at %#llx are not backed or not aligned: draws skipped", (unsigned long long)d->ind);

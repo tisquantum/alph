@@ -40,6 +40,12 @@ typedef void (*Fn32)(Cpu32 *c);
 void rt32_dispatch(Cpu32 *c);                          // tail-calls the function at c->r[15]
 void rt32_svc(Cpu32 *c, uint32_t n);
 void rt32_preempt(Cpu32 *c);                           // gives the virtual core to the thread that asked for it
+extern uint32_t rt32_screen[17];     // the size of the picture (screen32.c)
+void screen32_layout(Cpu32 *c);      // hooks in lifted code: recomp/a32/screen.py HOOKS
+void screen32_movie(Cpu32 *c);
+void screen32_fov_r0(Cpu32 *c);
+void screen32_fov_r4(Cpu32 *c);
+void screen32_fov_new(Cpu32 *c);
 void rt32_trap(Cpu32 *c, uint32_t pc, uint32_t word);  // an instruction the lifter does not know, or UDF
 uint64_t rt32_counter(void);                           // CNTPCT, 19.2 MHz
 void rt32_fpscr_write(Cpu32 *c, uint32_t v);

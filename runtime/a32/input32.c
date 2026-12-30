@@ -1,6 +1,9 @@
 // Controllers (nn::hid) for 32-bit guests. The gamepad, the keyboard and the mouse arrive merged as one Pro Controller
 // from the shared input code (runtime/input.c, bindings in input_map.c); this file hands its state to the game, and the
 // game's rumble and motion calls to it.
+//
+// The game asks for a second player with the console's controller dialog. The dialog gives player 2 the second gamepad,
+// or the only one (player 1 then has the keyboard and mouse).
 #include <math.h>
 #include <string.h>
 
@@ -13,19 +16,22 @@ enum { STYLE_FULL_KEY = 1, HANDLE_FULL_KEY = 3, SIX_AXIS_FULL_KEY = 0x20003 };
 #define PTR(a) ((void *)(uintptr_t)(a))
 static uint64_t samples;
 
+static int player_2;                                       // the dialog has let them in
 static int is_player_1(uint32_t id) { return ld_u32(id) == 0; }
+static int is_player(uint32_t id) { return ld_u32(id) == 0 || (ld_u32(id) == 1 && __atomic_load_n(&player_2, __ATOMIC_ACQUIRE)); }
 
-static void style_set(Cpu32 *c) { c->r[0] = is_player_1(c->r[0]) ? STYLE_FULL_KEY : 0; }
+static void style_set(Cpu32 *c) { c->r[0] = is_player(c->r[0]) ? STYLE_FULL_KEY : 0; }
 
 // NpadFullKeyState and the other styles' states: int64 sample, uint64 buttons, four int32 sticks, uint32 attributes.
 static void full_key_states(Cpu32 *c) {                    // (state *, int count, const NpadIdType &) -> count
     uint32_t out = c->r[0];
     memset(PTR(out), 0, 40);
     st_u64(out, __atomic_add_fetch(&samples, 1, __ATOMIC_RELAXED));
-    if (is_player_1(c->r[2])) {
+    if (is_player(c->r[2])) {
         uint64_t buttons;
         int32_t s[4];
-        input_poll(&buttons, &s[0], &s[1], &s[2], &s[3]);
+        if (is_player_1(c->r[2])) input_poll(&buttons, &s[0], &s[1], &s[2], &s[3]);
+        else input_player_2_poll(&buttons, &s[0], &s[1], &s[2], &s[3]);
         st_u64(out + 8, buttons);
         memcpy(PTR(out + 16), s, sizeof s);
         st_u32(out + 32, 3);                               // connected, wired
@@ -38,8 +44,11 @@ static void other_states(Cpu32 *c) {
     c->r[0] = 1;
 }
 
+static uint32_t style_events[4];                           // of players 1 to 4
 static void style_event(Cpu32 *c) {                        // (const NpadIdType &, SystemEventType *, EventClearMode)
-    kern32_event_signal(host32_system_event(c, c->r[1], c->r[2]));
+    uint32_t id = ld_u32(c->r[0]), event = host32_system_event(c, c->r[1], c->r[2]);
+    if (id < 4) style_events[id] = event;
+    kern32_event_signal(event);
 }
 
 static void debug_pad(Cpu32 *c) { memset(PTR(c->r[0]), 0, 32); }
@@ -48,14 +57,14 @@ static void mouse(Cpu32 *c) { memset(PTR(c->r[0]), 0, 40); c->r[0] = 1; }
 
 // ---- rumble. A VibrationValue is {low amplitude, low frequency, high amplitude, high frequency}, one for each side.
 static PlatMutex vib_lock = PLAT_MUTEX_INIT;
-static float vib_low[2], vib_high[2];                      // vib_lock
-static uint64_t vib_sent;                                  // vib_lock
-static uint16_t vib_motor[2];                              // vib_lock
+typedef struct { float low[2], high[2]; uint64_t sent; uint16_t motor[2]; } Rumble;
+static Rumble rumble[2];                                   // of each player; vib_lock
 
 static void vibration_handles(Cpu32 *c) {                  // (handle *, int count, const NpadIdType &, NpadStyleSet) -> count
-    int n = is_player_1(c->r[2]) && c->r[3] & STYLE_FULL_KEY ? 2 : 0;
+    uint32_t id = ld_u32(c->r[2]);
+    int n = id < 2 && c->r[3] & STYLE_FULL_KEY ? 2 : 0;    // also before player 2 is there
     if (n > (int)c->r[1]) n = (int)c->r[1];
-    for (int i = 0; i < n; i++) st_u32(c->r[0] + 4 * i, HANDLE_FULL_KEY | (uint32_t)i << 16);
+    for (int i = 0; i < n; i++) st_u32(c->r[0] + 4 * i, HANDLE_FULL_KEY | id << 8 | (uint32_t)i << 16);
     c->r[0] = n;
 }
 
@@ -67,21 +76,24 @@ static float amplitude(uint32_t a) {
 // The heavy motor plays the low band and the light one the high band, each at the stronger side's amplitude. The game
 // streams values every few milliseconds: a change goes out at once, and an unchanged one again before it runs out.
 static void vibrate(uint32_t handle, uint32_t v) {
-    uint32_t side = handle >> 16 & 0xFF;
-    if ((handle & 0xFF) != HANDLE_FULL_KEY || side > 1) return;
+    uint32_t side = handle >> 16 & 0xFF, player = handle >> 8 & 0xFF;
+    if ((handle & 0xFF) != HANDLE_FULL_KEY || side > 1 || player > 1) return;
+    if (player && !__atomic_load_n(&player_2, __ATOMIC_ACQUIRE)) return;
+    Rumble *m = &rumble[player];
     float strength = (float)cfg_double("TOTK_RUMBLE_STRENGTH") / 100, curve = (float)cfg_double("TOTK_RUMBLE_CURVE");
     uint64_t now = plat_now_ns();
     plat_mutex_lock(&vib_lock);
-    vib_low[side] = amplitude(v);
-    vib_high[side] = amplitude(v + 8);
-    uint16_t low = rumble_motor(fmaxf(vib_low[0], vib_low[1]), curve, strength);
-    uint16_t high = rumble_motor(fmaxf(vib_high[0], vib_high[1]), curve, strength);
-    int changed = low != vib_motor[0] || high != vib_motor[1];
-    if (changed ? now - vib_sent > 10000000 || !(low | high) : (low | high) && now - vib_sent > 50000000) {
-        input_rumble(low, high, low | high ? 250 : 0);
-        vib_motor[0] = low;
-        vib_motor[1] = high;
-        vib_sent = now;
+    m->low[side] = amplitude(v);
+    m->high[side] = amplitude(v + 8);
+    uint16_t low = rumble_motor(fmaxf(m->low[0], m->low[1]), curve, strength);
+    uint16_t high = rumble_motor(fmaxf(m->high[0], m->high[1]), curve, strength);
+    int changed = low != m->motor[0] || high != m->motor[1];
+    if (changed ? now - m->sent > 10000000 || !(low | high) : (low | high) && now - m->sent > 50000000) {
+        if (player) input_player_2_rumble(low, high, low | high ? 250 : 0);
+        else input_rumble(low, high, low | high ? 250 : 0);
+        m->motor[0] = low;
+        m->motor[1] = high;
+        m->sent = now;
     }
     plat_mutex_unlock(&vib_lock);
 }
@@ -122,9 +134,14 @@ static void six_axis_state(Cpu32 *c) { six_axis_fill(c->r[0], 1, c->r[1]); }
 static void six_axis_states(Cpu32 *c) { c->r[0] = six_axis_fill(c->r[0], (int)c->r[1], c->r[2]); }
 
 static void controller_applet(Cpu32 *c) {                  // (ControllerSupportResultInfo *, const ControllerSupportArg &)
-    st_u32(c->r[0], 1);                                    // one player
+    int least = (int8_t)ld_u8(c->r[1]), most = (int8_t)ld_u8(c->r[1] + 1), two = 0;   // players
+    if (least >= 2) two = input_player_2(1);
+    else input_player_2(0);
+    if (two != __atomic_exchange_n(&player_2, two, __ATOMIC_ACQ_REL) && style_events[1]) kern32_event_signal(style_events[1]);
+    rt32_log("input: the controller dialog for %d to %d players: %d", least, most, 1 + two);
+    st_u32(c->r[0], 1 + (uint32_t)two);                    // players
     st_u32(c->r[0] + 4, 0);                                // NpadId::No1
-    c->r[0] = 0;
+    c->r[0] = least >= 2 && !two ? RESULT(206, 3010) : 0;  // the player closed the dialog
 }
 
 void input32_bind(void) {

@@ -4,7 +4,7 @@
 // Results are cached in memory and on disk (shader-cache/<key>.spv and <key>.res.json next to totk.exe), so a shader
 // is translated once per machine and translator.
 //
-// Keys. The code hash is sha256 over stage (u32), the 0x880-byte control section, code_size (u64), the code, the c1
+// Keys. The code hash is sha256 over stage (u32), the control section padded with zeros to 0x880 bytes, code_size (u64), the code, the c1
 // length (u32) and bytes. Per code hash and translator the cache holds a use mask (<sha256("TKSU", xlate id, code
 // hash)>.use): the texture/image slots the translator queried (.res.json tex_queried, img_queried), the vertex
 // attributes a VS declares and the colour targets an FS declares (SPIR-V Locations). The input id is sha256 over "TKSI",
@@ -1202,13 +1202,23 @@ static size_t pack_answers(uint8_t *o, const GfxShaderAnswers *a) {
     return (size_t)(p - o);
 }
 
+// The control section's own bytes: older NVN versions (the minor version is its third word) wrote shorter ones. What
+// follows a shorter one in guest memory is not the shader's and can hold pointers, which differ from run to run, so the
+// hash takes zeros for it. tools/shader_census.py control_bytes is the same table.
+static size_t control_bytes(const uint8_t *control) {
+    uint32_t minor;
+    memcpy(&minor, control + 8, 4);
+    return minor <= 8 ? 0x7d0 : minor <= 13 ? 0x7d1 : minor == 14 ? 0x848 : minor == 15 ? 0x850 : CONTROL_SIZE;
+}
+
 static int build_code_hash(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
                            const uint8_t *c1, uint32_t c1_len, uint8_t hash[32]) {
     size_t total = 4 + CONTROL_SIZE + 8 + (size_t)code_size + 4 + c1_len;
     uint8_t *buf = malloc(total), *p = buf;
     if (!buf) return 0;
     put_u32(&p, (uint32_t)stage);
-    memcpy(p, control, CONTROL_SIZE), p += CONTROL_SIZE;
+    size_t own = control_bytes(control);
+    memcpy(p, control, own), memset(p + own, 0, CONTROL_SIZE - own), p += CONTROL_SIZE;
     memcpy(p, &code_size, 8), p += 8;
     memcpy(p, code, (size_t)code_size), p += code_size;
     put_u32(&p, c1_len);

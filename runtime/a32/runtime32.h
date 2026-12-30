@@ -14,6 +14,12 @@ typedef struct {
 extern const Rt32Module rt32_modules[];
 extern const int rt32_module_count;
 
+// The size of the game's picture in the forms its code holds it, in the order of recomp/a32/screen.py KINDS (screen32.c),
+// and the literals of that size in its memory, ended by address 0 (generated screen.c).
+typedef struct { uint32_t addr, kind; } Rt32Literal;
+extern const Rt32Literal rt32_screen_literals[];
+void screen32_start(int shaped);   // after load_images: 0 for 1280x720, 1 for the shape aspect_ratio asks for
+
 __attribute__((noreturn, format(printf, 1, 2))) void rt32_fatal(const char *fmt, ...);
 __attribute__((format(printf, 1, 2))) void rt32_log(const char *fmt, ...);
 void rt32_backtrace(const Cpu32 *c, int max);                      // return addresses found on the guest stack

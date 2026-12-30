@@ -35,6 +35,8 @@ void settings32_start(void) {                              // before anything re
     FILE *f = fopen(path, "wbx");
     if (!f) return;
     fputs("# Alph settings. Remove the # in front of a line and change it; it takes effect when the file is saved.\n\n"
+          "# Shape of the picture, read at the start: auto (that of the display), 16:9, 16:10, 21:9, 2.4:1 or 32:9\n"
+          "#aspect_ratio = auto\n"
           "# Buttons shown: live (those of the device in use), pc, xbox, playstation or nintendo\n#prompts = live\n"
           "# Which gamepad button is A: auto (the one labelled A), xbox (the bottom one) or nintendo (the right one)\n"
           "#pad_layout = auto\n"

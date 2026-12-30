@@ -421,9 +421,29 @@ static void present(Cpu32 *c) {
     glyphs32_frame();
     uint32_t args[3] = {c->r[0], c->r[1], c->r[2]};
     movie32_frame(c);
+    test32_frame();
     memcpy(c->r, args, sizeof args);
     to_nvnQueuePresentTexture(c);
     frame_times(__atomic_add_fetch(&presents, 1, __ATOMIC_RELAXED));
+}
+
+// The viewport of a movie in the middle of a wider or taller picture: what is around it becomes black first.
+static void viewport(Cpu32 *c) {                                             // (command buffer, x, y, w, h)
+    if (screen32_take_clear()) {
+        uint32_t r[4], sp = c->r[13], h = arg_stack(c, 0), black = sp - 32;
+        memcpy(r, c->r, sizeof r);
+        c->r[1] = c->r[2] = 0, c->r[3] = 16384;
+        st_u32(sp, 16384);
+        to_nvnCommandBufferSetScissor(c);
+        for (int i = 0; i < 4; i++) st_u32(black + 4 * i, i < 3 ? 0 : 0x3F800000);
+        c->r[0] = r[0], c->r[1] = 0, c->r[2] = black, c->r[3] = 15;
+        to_nvnCommandBufferClearColor(c);
+        st_u32(sp, h);
+        memcpy(c->r, r, sizeof r);
+        to_nvnCommandBufferSetScissor(c);
+        memcpy(c->r, r, sizeof r);
+    }
+    to_nvnCommandBufferSetViewport(c);
 }
 
 // ---- names to functions
@@ -436,7 +456,7 @@ static const struct { const char *name; Fn32 fn; } own[] = {
     {"nvnDeviceGetSeparateTextureHandle", separate_texture}, {"nvnDeviceGetSeparateSamplerHandle", separate_sampler},
     {"nvnWindowSetPresentInterval", present_interval},
     {"nvnWindowBuilderSetPresentInterval", present_interval_builder}, {"nvnQueuePresentTexture", present}, {"nvnMemoryPoolMapVirtual", map_virtual},
-    {"nvnQueueSubmitCommands", submit}, {"nvnSamplerInitialize", sampler_initialize}, {"nvnTextureInitialize", texture_initialize},
+    {"nvnCommandBufferSetViewport", viewport}, {"nvnQueueSubmitCommands", submit}, {"nvnSamplerInitialize", sampler_initialize}, {"nvnTextureInitialize", texture_initialize},
     {"nvnSamplerFinalize", nothing},
 };
 #undef ADAPTER

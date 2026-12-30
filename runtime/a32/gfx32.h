@@ -30,3 +30,10 @@ void ipc_handle_closed(int kind, void *object);
 
 // audio_mixer.c: a second source of sound (audren.h).
 extern void (*volatile audren_extra)(float *stereo, int frames);
+
+// The renderer's shader and pipeline caches (vk_pipeline.c)
+void vk_pipeline_async_enable(void);
+void vk_pipeline_prewarm(void);
+void vk_pipeline_save(void);
+int vk_pipeline_prepare_shaders(void);
+int vk_pipeline_warm_shaders(void);

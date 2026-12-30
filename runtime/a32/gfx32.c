@@ -130,6 +130,7 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     rt_log("shot: frame %llu; NVN calls %llu, not implemented %llu, shader failures %llu, draws skipped %llu",
            (unsigned long long)n, (unsigned long long)g.nvn_calls, (unsigned long long)g.unimplemented,
            (unsigned long long)g.shader_failures, (unsigned long long)g.draws_skipped);
+    vk_pipeline_save();
     rt_fatal("the frame limit of the run is reached");
 }
 

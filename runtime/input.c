@@ -185,6 +185,11 @@ static const SDL_GamepadButton pad_sdl[PAD_COUNT] = {
 typedef struct { uint8_t pd[PAD_COUNT + 1]; int16_t axis[SDL_GAMEPAD_AXIS_COUNT]; } PadState;
 static PadState pad_now;
 static int pad_now_on;               // a gamepad is open and connected; under lock
+// Player 2 (input_player_2), off unless the program asks for one: the second gamepad, or the only one, and player 1 then
+// has the keyboard and mouse.
+static int two_players;              // under sdl_lock
+static PadState pad2_now;            // under lock
+static int pad2_now_on, pad2_layout;   // under lock
 
 // TOTK_INPUT_SCRIPT=<file>: lines "<frame> <button> [hold]", "<frame> LSTICK|RSTICK <x> <y> [hold]", "<frame> MOUSE
 // <dx> <dy>" or "<frame> WHEEL <notches>" (+ away from the player), ORed into the real input.
@@ -192,16 +197,17 @@ static int pad_now_on;               // a gamepad is open and connected; under l
 // the title menus get the presses at the same game time at any frame limit. A line "@<ms> ..." is timed instead: <ms>
 // and its hold are milliseconds of the world clock (frame_step_world_us, game time since the loaded save's first
 // frame), so it lands at the same game time at any frame rate and load length. A timed event shorter than a frame is
-// applied once. In a script with timed lines (a recording) the untimed ones belong before the world clock: they stop
+// applied once. "P2:" before a button or stick name makes it player 2's (input_player_2). In a script with timed lines (a recording) the untimed ones belong before the world clock: they stop
 // when it starts, as the load ends at another tick in each run.
 // at, hold: ticks, or microseconds of the world clock when timed.
-typedef struct { uint64_t at, hold; int bit, stick, timed; int32_t x, y; int logged; char text[48]; } ScriptEv;
+typedef struct { uint64_t at, hold; int bit, stick, timed, player; int32_t x, y; int logged; char text[48]; } ScriptEv;
 static const struct { const char *name; int bit; } script_buttons[] = {
     {"A", B_A}, {"B", B_B}, {"X", B_X}, {"Y", B_Y}, {"LCLICK", B_STICK_L}, {"RCLICK", B_STICK_R}, {"L", B_L}, {"R", B_R},
     {"ZL", B_ZL}, {"ZR", B_ZR}, {"PLUS", B_PLUS}, {"MINUS", B_MINUS}, {"LEFT", B_LEFT}, {"UP", B_UP}, {"RIGHT", B_RIGHT}, {"DOWN", B_DOWN},
 };
 static ScriptEv *script_ev;
 static int script_n, script_state;   // 0 not loaded, 1 loaded
+static int script_player_2;          // it has presses for player 2
 static int script_mixed;             // untimed events end where the world clock starts
 static const char world_marker[] = "# TOTK_INPUT_RECORD world clock started";
 static int32_t script_mouse[2];      // one-shot raw counts, consumed by the camera hook; under lock
@@ -233,6 +239,10 @@ static void script_load(void) {
         ScriptEv e = {.at = (uint64_t)(at * unit + 0.5), .hold = timed ? 66667 : 4, .bit = -1, .timed = timed};
         long a, b;
         double c;
+        if (!strncmp(name, "P2:", 3)) {
+            memmove(name, name + 3, strlen(name + 3) + 1);
+            e.player = script_player_2 = 1;
+        }
         if (!strcmp(name, "QUICKSAVE") || !strcmp(name, "QUICKLOAD")) {
             e.stick = name[5] == 'S' ? 5 : 6, e.hold = 1;   // once, as quicksave's keys
             snprintf(e.text, sizeof e.text, "%s", name);
@@ -270,13 +280,14 @@ static void script_load(void) {
 // a gamepad combo can count a scripted press as the gamepad's without counting the keys bound to the same buttons
 static uint64_t script_seen;
 
-static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
+static void script_apply(int player, uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     if (!script_state) script_load();
     if (!script_n) return;
     uint64_t fr = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), tick = frame_step_ticks();
     int64_t w = frame_step_world_us();
     for (int i = 0; i < script_n; i++) {
         ScriptEv *e = &script_ev[i];
+        if (e->player != player) continue;
         if (e->timed ? w < 0 : script_mixed && w >= 0) continue;
         uint64_t now = e->timed ? (uint64_t)w : tick;
         // A one-shot (MOUSE, WHEEL) goes in at the first poll at or after its time: a poll that skips a tick (the
@@ -585,8 +596,8 @@ static float stick_dead_get(int s) {
 }
 
 // One gamepad stick through the dead zone; SDL's Y grows downwards, the Switch's upwards. Under lock.
-static void stick(SDL_GamepadAxis ax, SDL_GamepadAxis ay, float dead, int32_t out[2]) {
-    input_pad_stick(pad_now.axis[ax], -(int32_t)pad_now.axis[ay], dead, out);
+static void stick(const PadState *s, SDL_GamepadAxis ax, SDL_GamepadAxis ay, float dead, int32_t out[2]) {
+    input_pad_stick(s->axis[ax], -(int32_t)s->axis[ay], dead, out);
 }
 
 // Before SDL_Init: keep the controllers Steam hid (steam_hidden) and let SDL open them. The list is
@@ -740,6 +751,7 @@ static SDL_Gamepad *other_pads[OTHER_PADS];
 static uint8_t other_pad_held[OTHER_PADS];
 static int n_other_pads;
 static uint64_t next_other_scan;
+static int pad2_used;                // player 2 has pressed something on other_pads[0]
 
 static int pad_pressed(SDL_Gamepad *g) {
     for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++)
@@ -784,6 +796,18 @@ static void other_pads_check(void) {
         int pressed = SDL_GamepadConnected(g) && pad_pressed(g);
         int edge = pressed && !other_pad_held[i];
         other_pad_held[i] = (uint8_t)pressed;
+        if (two_players) {
+            // The pads stay with their players. Player 2 has the first of the others, or one that is pressed while that
+            // one was never touched: some programs leave virtual gamepads nobody holds.
+            if (edge && i && !pad2_used) {
+                other_pads[i] = other_pads[0], other_pads[0] = g;
+                other_pad_held[i] = other_pad_held[0], other_pad_held[0] = 1;
+                i = 0;
+            }
+            if (edge && !i) pad2_used = 1;
+            if (i == 0 && edge) break;
+            continue;
+        }
         if (!edge || active_pressed) continue;
         if (pad && SDL_GamepadConnected(pad)) {
             pad_release();
@@ -1160,6 +1184,21 @@ static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2]) {
     else pick(&sl[0], &sl[1], 0, v);
 }
 
+// Under sdl_lock: player 2's gamepad, NULL when there is no such player or gamepad.
+static SDL_Gamepad *pad2(void) { return !two_players ? NULL : n_other_pads ? other_pads[0] : pad; }
+
+// Under sdl_lock: gamepad g read into s; 0 when it is not connected.
+static int pad_state(SDL_Gamepad *g, PadState *s) {
+    if (!g || !SDL_GamepadConnected(g)) return 0;
+    for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++) s->axis[a] = SDL_GetGamepadAxis(g, (SDL_GamepadAxis)a);
+    for (int p = PAD_SOUTH; p < PAD_ZL; p++) s->pd[p] = SDL_GetGamepadButton(g, pad_sdl[p]);
+    s->pd[PAD_ZL] = s->axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER] > TRIGGER_ON;
+    s->pd[PAD_ZR] = s->axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] > TRIGGER_ON;
+    for (int p = PAD_ZR + 1; p < PAD_COUNT; p++) s->pd[p] = SDL_GetGamepadButton(g, pad_sdl[p]);   // false without paddles or touchpad
+    s->pd[PAD_GUIDE] = SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_GUIDE);
+    return 1;
+}
+
 // Under sdl_lock, on the gamepad thread: the open gamepad read into s (scanning for one when none is open, or while the
 // open one is a controller Steam hid); 0 without a connected gamepad.
 static int pad_sample(PadState *s) {
@@ -1167,14 +1206,8 @@ static int pad_sample(PadState *s) {
     SDL_UpdateGamepads();
     other_pads_check();
     pad_family_watch();
-    if (!pad || !SDL_GamepadConnected(pad)) return 0;
-    for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++) s->axis[a] = SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)a);
-    for (int p = PAD_SOUTH; p < PAD_ZL; p++) s->pd[p] = SDL_GetGamepadButton(pad, pad_sdl[p]);
-    s->pd[PAD_ZL] = s->axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER] > TRIGGER_ON;
-    s->pd[PAD_ZR] = s->axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] > TRIGGER_ON;
-    for (int p = PAD_ZR + 1; p < PAD_COUNT; p++) s->pd[p] = SDL_GetGamepadButton(pad, pad_sdl[p]);   // false without paddles or touchpad
-    s->pd[PAD_GUIDE] = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_GUIDE);
-    return 1;
+    if (pad2() == pad) return 0;
+    return pad_state(pad, s);
 }
 
 // Under lock, state 1: the open gamepad's inputs by position (pd[PAD_*] != 0 held), as the gamepad thread last read
@@ -1204,8 +1237,8 @@ static int pad_read(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     trigger_seen[0] = pad_now.axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER];
     trigger_seen[1] = pad_now.axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER];
     *b |= input_map_pad_buttons(pd, pad_layout_get());
-    stick(SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, stick_dead_get(0), sl);
-    stick(SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, stick_dead_get(1), sr);
+    stick(&pad_now, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, stick_dead_get(0), sl);
+    stick(&pad_now, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, stick_dead_get(1), sr);
     return 1;
 }
 
@@ -1499,7 +1532,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
         pick(&sr[0], &sr[1], k[0], k[1]);
     }
     script_seen = 0;
-    script_apply(&script_seen, sl, sr);
+    script_apply(0, &script_seen, sl, sr);
     b |= script_seen;
     wheel_route(&b, sl, sr);
     gameplay_tweaks_apply(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), keyboard_items || input_gameplay_active(),
@@ -1678,15 +1711,18 @@ typedef struct { uint16_t low, high; uint32_t ms; int pending; } RumbleReq;
 static PlatMutex rq_lock = PLAT_MUTEX_INIT;   // guards rq, rumble_stop and rumble_thread; taken after `lock` or sdl_lock,
                                               // never before them
 static PlatCond rq_cond = PLAT_COND_INIT;
-static RumbleReq rq;
+static RumbleReq rq[2];                       // one for each player
 static int rumble_stop;
 static PlatThread *rumble_thread;
 
-static void rumble_write(uint16_t low, uint16_t high, uint32_t ms) {
+static void rumble_write(int player, uint16_t low, uint16_t high, uint32_t ms) {
     SDL_Gamepad *g = NULL;
     int triggers = input_rumble_triggers_enabled();
     plat_mutex_lock(&sdl_lock);
-    if (state == 1 && pad && pad_rumble) g = SDL_OpenGamepad(SDL_GetGamepadID(pad));
+    if (state == 1) {
+        SDL_Gamepad *second = pad2(), *to = player ? second : pad && pad_rumble && pad != second ? pad : NULL;
+        if (to) g = SDL_OpenGamepad(SDL_GetGamepadID(to));
+    }
     plat_mutex_unlock(&sdl_lock);
     if (!g) return;
     SDL_RumbleGamepad(g, low, high, ms);
@@ -1698,12 +1734,13 @@ static void rumble_main(void *arg) {
     (void)arg;
     plat_mutex_lock(&rq_lock);
     for (;;) {
-        while (!rq.pending && !rumble_stop) plat_cond_wait(&rq_cond, &rq_lock);
-        if (!rq.pending) break;
-        RumbleReq r = rq;
-        rq.pending = 0;
+        while (!rq[0].pending && !rq[1].pending && !rumble_stop) plat_cond_wait(&rq_cond, &rq_lock);
+        if (!rq[0].pending && !rq[1].pending) break;
+        int player = !rq[0].pending;
+        RumbleReq r = rq[player];
+        rq[player].pending = 0;
         plat_mutex_unlock(&rq_lock);
-        rumble_write(r.low, r.high, r.ms);
+        rumble_write(player, r.low, r.high, r.ms);
         plat_mutex_lock(&rq_lock);
     }
     plat_mutex_unlock(&rq_lock);
@@ -1713,7 +1750,7 @@ static void rumble_main(void *arg) {
 static void rumble_exit(void) {
     plat_mutex_lock(&rq_lock);
     PlatThread *t = rumble_thread;
-    rq = (RumbleReq){0, 0, 0, 1};
+    rq[0] = rq[1] = (RumbleReq){0, 0, 0, 1};
     rumble_stop = 1;
     plat_cond_signal(&rq_cond);
     plat_mutex_unlock(&rq_lock);
@@ -1724,24 +1761,70 @@ static void rumble_exit(void) {
 // handle and ends by itself. Under lock.
 static void rumble_cancel(void) {
     plat_mutex_lock(&rq_lock);
-    rq.pending = 0;
+    rq[0].pending = 0;
     plat_mutex_unlock(&rq_lock);
 }
 
-int input_rumble(uint16_t low, uint16_t high, uint32_t ms) {
-    int ok = __atomic_load_n(&rumble_ready, __ATOMIC_ACQUIRE);
-    if (!ok) return 0;
+static int rumble_request(int player, uint16_t low, uint16_t high, uint32_t ms) {
     plat_mutex_lock(&rq_lock);
     if (!rumble_thread && !rumble_stop) {
         rumble_thread = plat_thread_new(rumble_main, NULL, "rumble");
         if (!rumble_thread) rt_fatal("input: cannot start the rumble thread");
         atexit(rumble_exit);
     }
-    rq = (RumbleReq){low, high, ms, 1};
+    rq[player] = (RumbleReq){low, high, ms, 1};
     plat_cond_signal(&rq_cond);
     plat_mutex_unlock(&rq_lock);
-    return ok;
+    return 1;
 }
+
+int input_rumble(uint16_t low, uint16_t high, uint32_t ms) {
+    return __atomic_load_n(&rumble_ready, __ATOMIC_ACQUIRE) && rumble_request(0, low, high, ms);
+}
+
+// ---- player 2
+int input_player_2(int on) {
+    plat_mutex_lock(&sdl_lock);
+    two_players = on;
+    pad2_used = 0;
+    SDL_Gamepad *g = state == 1 ? pad2() : NULL;
+    int there = g && SDL_GamepadConnected(g), only = there && g == pad;
+    if (on) rt_log("input: player 2: %s%s", there ? SDL_GetGamepadName(g) : "no gamepad",
+                   only ? "; player 1 has the keyboard and mouse" : "");
+    // The gamepad changes hands: the motors stop for its old player
+    if (only) input_rumble(0, 0, 0);
+    plat_mutex_unlock(&sdl_lock);
+    plat_mutex_lock(&lock);
+    there |= script_player_2;
+    plat_mutex_unlock(&lock);
+    if (on && !there) {
+        plat_mutex_lock(&sdl_lock);
+        two_players = 0;
+        plat_mutex_unlock(&sdl_lock);
+    }
+    return on && there;
+}
+
+int input_player_2_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    uint64_t b = 0;
+    int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
+    plat_mutex_lock(&lock);
+    int there = pad2_now_on || script_player_2;
+    if (pad2_now_on) {
+        b = input_map_pad_buttons(pad2_now.pd, pad2_layout);
+        stick(&pad2_now, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, stick_dead_get(0), sl);
+        stick(&pad2_now, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, stick_dead_get(1), sr);
+    }
+    if (script_player_2) script_apply(1, &b, sl, sr);
+    plat_mutex_unlock(&lock);
+    if (g_block == 1 || g_menu == 1) b = 0, sl[0] = sl[1] = sr[0] = sr[1] = 0;
+    stick_bits(&b, sl[0], sl[1], 16);
+    stick_bits(&b, sr[0], sr[1], 20);
+    *buttons = b; *lx = sl[0]; *ly = sl[1]; *rx = sr[0]; *ry = sr[1];
+    return there;
+}
+
+int input_player_2_rumble(uint16_t low, uint16_t high, uint32_t ms) { return rumble_request(1, low, high, ms); }
 
 // SDL gamepad sensor axes (SDL_sensor.h, a gamepad held in front of you): x to the right, y up out of the face (lying
 // flat face up, +y points at the ceiling), z toward the player (out of the bottom edge). The accelerometer reads the
@@ -1908,11 +1991,16 @@ static void pad_main(void *arg) {
     if (!ok) return;
     int motion = 0;
     for (unsigned n = 0;; n++) {
-        PadState s = {0};
+        PadState s = {0}, s2 = {0};
         float a[3], g[3];
         int have = 0;
         plat_mutex_lock(&sdl_lock);
         int on = pad_sample(&s);
+        SDL_Gamepad *second = pad2();
+        int on2 = pad_state(second, &s2), layout2 = 0;
+        if (on2)
+            layout2 = input_pad_layout_pick(cfg_value("TOTK_PAD_LAYOUT"), SDL_GetGamepadButtonLabel(second,
+                                            SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A);
         if (motion && !(n & 1)) {
             SDL_Gamepad *src = motion_source();
             have = src && sensors_ready(src) && SDL_GetGamepadSensorData(src, SDL_SENSOR_ACCEL, a, 3) &&
@@ -1922,6 +2010,9 @@ static void pad_main(void *arg) {
         plat_mutex_lock(&lock);
         pad_now = s;
         pad_now_on = on;
+        pad2_now = s2;
+        pad2_now_on = on2;
+        pad2_layout = layout2;
         motion = motion_want;
         plat_mutex_unlock(&lock);
         if (have && input_motion_enabled()) {
