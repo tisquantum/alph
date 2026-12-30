@@ -784,6 +784,81 @@ static uint32_t *spirv_dual_source(const uint32_t *w, uint64_t n, uint64_t *out_
     return o;
 }
 
+// The alpha test (docs/maxwell.md 5.7), which Vulkan does not have: the module gets a new entry point that calls the old
+// one, reads what it wrote to colour output 0 and discards the fragment when its alpha fails `func` (NVNalphaFunc)
+// against ref (color_st.alpha_ref). Only pipelines with the test on get this module (GKey.alpha_func). NULL when the
+// module has no such output of four floats.
+static uint32_t *spirv_alpha_test(const uint32_t *w, uint64_t n, int func, int ref, uint64_t *out_n) {
+    enum { OP_EXECUTION_MODE = 16, OP_TYPE_BOOL = 20, OP_FUNCTION_END = 56, OP_FUNCTION_CALL = 57, OP_LOAD = 61,
+           OP_COMPOSITE_EXTRACT = 81, OP_EXECUTION_MODE_ID = 331, OP_SELECTION_MERGE = 247, OP_LABEL = 248,
+           OP_BRANCH_CONDITIONAL = 250, OP_KILL = 252, OP_RETURN = 253 };
+    static const uint16_t compare[] = {[NVN_ALPHA_FUNC_NEVER] = 0, [NVN_ALPHA_FUNC_LESS] = 184, [NVN_ALPHA_FUNC_EQUAL] = 180,
+                                       [NVN_ALPHA_FUNC_LEQUAL] = 188, [NVN_ALPHA_FUNC_GREATER] = 186,
+                                       [NVN_ALPHA_FUNC_NOTEQUAL] = 183, [NVN_ALPHA_FUNC_GEQUAL] = 190};   // OpFOrd..., OpFUnordNotEqual
+    if (n < 6 || func < NVN_ALPHA_FUNC_NEVER || func > NVN_ALPHA_FUNC_GEQUAL) return NULL;
+    uint32_t bound = w[3], main_id = 0, at0[8], n0 = 0, var = 0, ptr = 0, vec = 0, flt = 0, f32 = 0, boolean = 0;
+    uint32_t void_type = 0, fn_type = 0;
+    uint64_t fn_at = 0;
+    for (uint64_t i = 5; i < n;) {   // decorations, then types and variables, then functions
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > n) return NULL;
+        if (op == SPV_OP_ENTRY_POINT && len > 3) main_id = w[i + 2];
+        else if (op == SPV_OP_DECORATE && len == 4 && w[i + 2] == SPV_DEC_LOCATION && !w[i + 3] && n0 < 8) at0[n0++] = w[i + 1];
+        else if (op == OP_TYPE_BOOL) boolean = w[i + 1];
+        else if (op == SPV_OP_TYPE_FLOAT && w[i + 2] == 32) f32 = w[i + 1];
+        else if (op == SPV_OP_VARIABLE && len >= 4 && w[i + 3] == SPV_SC_OUTPUT) {
+            for (uint32_t k = 0; k < n0; k++)
+                if (at0[k] == w[i + 2]) var = w[i + 2], ptr = w[i + 1];
+        } else if (op == SPV_OP_FUNCTION) {
+            if (!fn_at) fn_at = i;
+            if (w[i + 2] == main_id) void_type = w[i + 1], fn_type = w[i + 4];
+        }
+        i += len;
+    }
+    if (!var || !fn_at || !fn_type) return NULL;
+    for (uint64_t i = 5; i < fn_at; i += w[i] >> 16)
+        if ((w[i] & 0xffff) == SPV_OP_TYPE_POINTER && w[i + 1] == ptr) vec = w[i + 3];
+    for (uint64_t i = 5; i < fn_at; i += w[i] >> 16)
+        if ((w[i] & 0xffff) == SPV_OP_TYPE_VECTOR && w[i + 1] == vec && w[i + 3] == 4) flt = w[i + 2];
+    if (!flt || flt != f32) return NULL;
+    uint32_t *o = malloc((n + 64) * 4), *p = o;
+    if (!o) return NULL;
+    uint32_t entry = bound++, limit = bound++, first = bound++, call = bound++, colour = bound++, alpha = bound++;
+    uint32_t keep = bound++, dead = bound++, live = bound++;
+    memcpy(p, w, fn_at * 4), p[3] = bound;
+    for (uint64_t i = 5; i < fn_at; i += w[i] >> 16) {
+        uint32_t op = w[i] & 0xffff;
+        if (op == SPV_OP_ENTRY_POINT) p[i + 2] = entry;
+        else if ((op == OP_EXECUTION_MODE || op == OP_EXECUTION_MODE_ID) && w[i + 1] == main_id) p[i + 1] = entry;
+    }
+    p += fn_at;
+#define OP(code, len) *p++ = (uint32_t)(len) << 16 | (code)
+    if (!boolean) {
+        boolean = bound++, o[3] = bound;
+        OP(OP_TYPE_BOOL, 2), *p++ = boolean;
+    }
+    float value = (float)ref / COLOR_ALPHA_ONE;
+    OP(SPV_OP_CONSTANT, 4), *p++ = flt, *p++ = limit, memcpy(p++, &value, 4);
+    memcpy(p, w + fn_at, (n - fn_at) * 4), p += n - fn_at;
+    OP(SPV_OP_FUNCTION, 5), *p++ = void_type, *p++ = entry, *p++ = 0, *p++ = fn_type;
+    OP(OP_LABEL, 2), *p++ = first;
+    OP(OP_FUNCTION_CALL, 4), *p++ = void_type, *p++ = call, *p++ = main_id;
+    OP(OP_LOAD, 4), *p++ = vec, *p++ = colour, *p++ = var;
+    OP(OP_COMPOSITE_EXTRACT, 5), *p++ = flt, *p++ = alpha, *p++ = colour, *p++ = 3;
+    // Never: less than itself
+    OP(compare[func] ? compare[func] : 184, 5), *p++ = boolean, *p++ = keep, *p++ = alpha, *p++ = compare[func] ? limit : alpha;
+    OP(OP_SELECTION_MERGE, 3), *p++ = live, *p++ = 0;
+    OP(OP_BRANCH_CONDITIONAL, 4), *p++ = keep, *p++ = live, *p++ = dead;
+    OP(OP_LABEL, 2), *p++ = dead;
+    OP(OP_KILL, 1);
+    OP(OP_LABEL, 2), *p++ = live;
+    OP(OP_RETURN, 1);
+    OP(OP_FUNCTION_END, 1);
+#undef OP
+    *out_n = (uint64_t)(p - o);
+    return o;
+}
+
 // Adds an Output variable for each Location of `missing` (type and width from io) to a module, declared in the entry
 // point interface and initialised as Maxwell reads an unwritten output: (0, 0, 0, 1), the w as the bits of 1.0f whatever
 // the type (attribute memory is untyped); fewer than 4 components are all zero. Existing scalar, vector and pointer types
@@ -1517,14 +1592,15 @@ typedef struct {                       // normalized: zero where the state is dy
     uint32_t color[8], depth, stencil; // VkFormat
     uint8_t n_color, samples, topo_class, minus_w;
     uint8_t clamp, poly_mode, a2c, logic_op;   // logic_op: VkLogicOp + 1 when enabled
-    uint8_t blend_en, dsb, fbl, pad;  // dsb: an enabled target blends with a SRC1 factor; fbl: VkPipeState.feedback
+    uint8_t blend_en, dsb, fbl;        // dsb: an enabled target blends with a SRC1 factor; fbl: VkPipeState.feedback
+    uint8_t alpha_func;                // NVNalphaFunc while the alpha test is on, else 0
     uint32_t wmask;
     uint8_t blend[8][6];               // src, dst, op, src alpha, dst alpha, alpha op (VkBlendFactor / VkBlendOp)
     uint32_t attr_fmt[32], attr_off[32];
     uint8_t attr_bind[32];
     uint8_t rate[17];                  // per binding: 0 unused, 1 vertex, 2 instance
     uint8_t indep;                     // P.indep when built: the probe draws through both layouts
-    uint8_t pad2[2];
+    uint16_t alpha_ref;                // color_st.alpha_ref
 } GKey;
 
 static int blendable(VkFormat f) {
@@ -1585,6 +1661,7 @@ static void gkey_fill(const VkPipeState *s, GKey *k) {
     k->minus_w = s->depth_minus_w != 0;
     k->dsb = s->fs && P.f_dual_src && uses_src1(s);
     k->fbl = s->fs ? s->feedback : 0;
+    if (s->fs && vk_alpha_test(s->color)) k->alpha_func = s->color.alpha_func, k->alpha_ref = s->color.alpha_ref;
     if (!P.dyn_clamp) k->clamp = s->depth_clamp && P.f_depth_clamp;
     if (!P.dyn_poly) k->poly_mode = (uint8_t)polygon_mode(s->poly.mode);
     if (!P.dyn_a2c) k->a2c = s->ms.a2c != 0;
@@ -1691,6 +1768,12 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
             uint32_t *d = spirv_dual_source(fcode, fw, &n2);
             if (d) fcode = fpatched = d, fw = n2;
             else LOG_ONCE("vk_pipeline: SRC1 blend factors but the fragment shader writes no colour output 1");
+        }
+        if (k->alpha_func && fcode) {
+            uint64_t n2 = 0;
+            uint32_t *d = spirv_alpha_test(fcode, fw, k->alpha_func, k->alpha_ref, &n2);
+            if (d) free(fpatched), fcode = fpatched = d, fw = n2;
+            else LOG_ONCE("vk_pipeline: alpha test but the fragment shader writes no colour output 0");
         }
         if (l->set1 || fs_off) {
             uint32_t *r = !fcode ? NULL : l->set1 ? spirv_set(fcode, fw, 1) : spirv_rebind(fcode, fw, fs_off);
@@ -1817,7 +1900,7 @@ static Lib *libs[LIB_BUCKETS];
 
 typedef struct { uint32_t kind, topo_class, attr_fmt[32], attr_off[32]; uint8_t attr_bind[32], rate[17], pad[3]; } ViKey;
 typedef struct { uint32_t kind, missing; const GfxShader *vs; uint8_t clamp, poly_mode, minus_w, pad; GfxShaderIo fin[32]; } PrKey;
-typedef struct { uint32_t kind; uint8_t dsb, samples, a2c, pad; const GfxShader *fs; } FsKey;
+typedef struct { uint32_t kind; uint8_t dsb, samples, a2c, alpha_func; const GfxShader *fs; uint16_t alpha_ref, pad[3]; } FsKey;
 typedef struct { uint32_t kind; uint8_t n_color, samples, a2c, logic_op, blend_en, pad[3]; uint32_t color[8], depth, stencil, wmask;
                  uint8_t blend[8][6]; } FoKey;
 
@@ -1906,6 +1989,11 @@ static VkPipeline lib_create(int kind, const VkPipeState *s, const GKey *k, VkPi
             if (k->dsb && fcode) {
                 if ((d = spirv_dual_source(fcode, fw, &n2))) fcode = d, fw = n2;
                 else LOG_ONCE("vk_pipeline: SRC1 blend factors but the fragment shader writes no colour output 1");
+            }
+            if (k->alpha_func && fcode) {
+                uint32_t *t = spirv_alpha_test(fcode, fw, k->alpha_func, k->alpha_ref, &n2);
+                if (t) free(d), fcode = d = t, fw = n2;
+                else LOG_ONCE("vk_pipeline: alpha test but the fragment shader writes no colour output 0");
             }
             patched = fcode ? spirv_set(fcode, fw, 1) : NULL;
             free(d);
@@ -2087,6 +2175,7 @@ static void lib_keys(const VkPipeState *s, const GKey *k, ViKey *v, PrKey *pk, F
         if (pk->missing >> i & 1) pk->fin[i] = fin[i];
     memset(fk, 0, sizeof *fk);
     fk->kind = LIB_FS, fk->fs = s->fs, fk->dsb = k->dsb, fk->samples = k->samples, fk->a2c = k->a2c;
+    fk->alpha_func = k->alpha_func, fk->alpha_ref = k->alpha_ref;
     memset(ok, 0, sizeof *ok);
     ok->kind = LIB_FO, ok->n_color = k->n_color, ok->samples = k->samples, ok->a2c = k->a2c, ok->logic_op = k->logic_op;
     ok->blend_en = k->blend_en, ok->depth = k->depth, ok->stencil = k->stencil, ok->wmask = k->wmask;

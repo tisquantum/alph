@@ -385,7 +385,7 @@ NVN_API(nvnCommandBufferSetLineWidth) {
     float w = arg_s(c, 0);
     if (w != 1.0f) ONCE("SetLineWidth %g: lines are drawn 1 pixel wide", w);
 }
-// SetPointSize is recorded in nvn_api_cmd.c (OP_BIND_STATE kind 6): the replay feeds it to the vertex shaders through the
+// SetAlphaRef is recorded in nvn_api_cmd.c (OP_BIND_STATE kind 7), and so is SetPointSize (kind 6): the replay feeds it to the vertex shaders through the
 // support buffer (translator patch 0008).
 // void nvnCommandBufferSetConservativeRasterEnable(NVNcommandBuffer *cmd, NVNboolean enable)
 NVN_API(nvnCommandBufferSetConservativeRasterEnable) {
@@ -398,9 +398,6 @@ NVN_API(nvnCommandBufferSetSampleMask) {
     int m = (int)arg_x(c, 1);
     if ((m & 0xffff) != 0xffff) ONCE("SetSampleMask %#x: fixed-function sample mask not applied", m);
 }
-// void nvnCommandBufferSetAlphaRef(NVNcommandBuffer *cmd, float ref): used only with the alpha test, which the replay
-// reports
-NVN_API(nvnCommandBufferSetAlphaRef) { (void)c; }
 // void nvnCommandBufferSetDepthBounds(NVNcommandBuffer *cmd, NVNboolean enable, float min, float max): disabling is
 // exact; an enabled range is drawn without the test and reported
 NVN_API(nvnCommandBufferSetDepthBounds) {

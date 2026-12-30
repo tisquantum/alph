@@ -860,6 +860,9 @@ typedef struct VkPipeState {
     uint32_t vattr[16];                    // OP_BIND_VATTR: va_st words; attribute i feeds vertex shader Location i
     vs_st vstream[16];                     // OP_BIND_VSTREAM
 } VkPipeState;
+static inline int vk_alpha_test(color_st c) {  // the fragment's alpha decides whether it is kept
+    return c.alpha_func >= NVN_ALPHA_FUNC_NEVER && c.alpha_func < NVN_ALPHA_FUNC_ALWAYS;
+}
 void vk_pipe_state_defaults(VkPipeState *s);   // NVN defaults of every state object (shaders and formats left 0)
 enum { VK_PIPE_SUPPORT = GFX_RES_KINDS };      // VkPipeBinding.kind of the support buffer
 #define VK_PIPE_ZERO_BINDING 16                // vertex binding of shader inputs without an attribute: bind a zeroed

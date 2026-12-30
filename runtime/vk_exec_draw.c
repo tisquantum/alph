@@ -7706,7 +7706,19 @@ int vk_exec_bind(VkExec *ex, uint32_t op, const void *payload) {
             memcpy(&bs, b->bytes, sizeof bs);
             if (bs.target < 8) pipe_put(ex, &ex->pipe.blend[bs.target], &bs, sizeof bs);
             break;
-        case 1: pipe_put(ex, &ex->pipe.color, b->bytes, sizeof ex->pipe.color); break;
+        case 1:
+        case 7: {   // the reference value counts only while the alpha test is on
+            color_st cs = ex->pipe.color;
+            float ref;
+            if (b->kind == 1) memcpy(&cs, b->bytes, sizeof cs);
+            else {
+                memcpy(&ref, b->bytes, sizeof ref);
+                ex->alpha_ref = (uint16_t)(ref > 0 ? (ref < 1 ? ref * COLOR_ALPHA_ONE + .5f : COLOR_ALPHA_ONE) : 0);
+            }
+            cs.alpha_ref = vk_alpha_test(cs) ? ex->alpha_ref : 0;
+            pipe_put(ex, &ex->pipe.color, &cs, sizeof cs);
+            break;
+        }
         case 2: pipe_put(ex, &ex->pipe.chmask, b->bytes, sizeof ex->pipe.chmask); break;
         case 3: pipe_put(ex, &ex->pipe.ms, b->bytes, sizeof ex->pipe.ms); break;
         case 4: {

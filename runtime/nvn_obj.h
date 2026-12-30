@@ -105,7 +105,10 @@ _Static_assert(__builtin_offsetof(cmd_t, guest_flags) == 0x10, "NVN inline dirty
 _Static_assert(__builtin_offsetof(cmd_t, inline_cur) == 0x20 && __builtin_offsetof(cmd_t, inline_end) == 0x28, "NVN inline fast-path fields");
 
 // ---------- State objects (defaults follow the NVN / GL defaults) ----------
-typedef struct { uint32_t blend_en : 8, logic_op : 4, alpha_func : 4; } color_st;            FITS(color_st, NVNcolorState);
+// alpha_ref: 0 in the game's object; the replay keeps SetAlphaRef's value there (0..COLOR_ALPHA_ONE for 0..1) while an
+// alpha test is on, so that pipelines are told apart by it
+typedef struct { uint32_t blend_en : 8, logic_op : 4, alpha_func : 4, alpha_ref : 16; } color_st;   FITS(color_st, NVNcolorState);
+#define COLOR_ALPHA_ONE 65534
 typedef struct { uint32_t mask; } chmask_st;            /* 4 bits per target: r=1 g=2 b=4 a=8, bit set = write */ FITS(chmask_st, NVNchannelMaskState);
 typedef struct { uint64_t target : 3, src_rgb : 7, dst_rgb : 7, src_a : 7, dst_a : 7, eq_rgb : 3, eq_a : 3; } blend_st;
 FITS(blend_st, NVNblendState);
