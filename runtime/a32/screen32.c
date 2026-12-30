@@ -11,12 +11,14 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "gfx32.h"
 #include "platform/platform.h"
 #include "runtime32.h"
 #include "services32.h"
 
 uint32_t rt32_screen[17];
 static int width = 1280, height = 720;
+static int view, player;                                   // online: the width of one player's view, and whose is shown
 
 static double wanted(void) {
     const char *s = cfg_get("TOTK_ASPECT_RATIO");
@@ -30,15 +32,70 @@ static double wanted(void) {
     return plat_screen_size(&w, &h) && h > 0 ? (double)w / h : 16.0 / 9;
 }
 
-void screen32_start(int shaped) {
-    double ratio = shaped ? wanted() : 16.0 / 9;
-    int w = 1280, h = 720;
-    ratio = ratio < 4.0 / 3 ? 4.0 / 3 : ratio > 32.0 / 9 ? 32.0 / 9 : ratio;
-    // The code forms the sizes as floats from their upper 16 bits: the width goes in steps of 16, the height of 8.
-    if (rt32_screen_literals[0].addr) {
-        if (ratio > 16.0 / 9 * 1.01) w = (int)lround(720 * ratio / 16) * 16;
-        else if (ratio < 16.0 / 9 / 1.01) h = (int)lround(1280 / ratio / 8) * 8;
+// The code forms the sizes as floats from their upper 16 bits: the width goes in steps of 16, the height of 8.
+static void size_for(double ratio, double most, int *w, int *h) {
+    ratio = ratio < 4.0 / 3 ? 4.0 / 3 : ratio > most ? most : ratio;
+    *w = 1280, *h = 720;
+    if (!rt32_screen_literals[0].addr) return;
+    if (ratio > 16.0 / 9 * 1.01) *w = (int)lround(720 * ratio / 16) * 16;
+    else if (ratio < 16.0 / 9 / 1.01) *h = (int)lround(1280 / ratio / 8) * 8;
+}
+
+// Online each player has a screen to themselves, though the game splits one between two: it gets a picture of twice the
+// width, whose halves are then two whole views, and each machine shows its player's. What the game draws across the
+// middle of the picture, menus and cutscenes, both show from the middle.
+void screen32_view(uint32_t *w, uint32_t *h) {
+    int a, b;
+    size_for(wanted(), 2.4, &a, &b);
+    *w = (uint32_t)a, *h = (uint32_t)b;
+}
+void screen32_online(uint32_t w, uint32_t h, int who) {
+    if (!rt32_screen_literals[0].addr) rt32_fatal("online: this version of the game keeps its 16:9 picture");
+    if (w < 1280 || w > 1728 || w % 16 || h < 720 || h > 960 || h % 8) rt32_fatal("online: a view of %ux%u", w, h);
+    view = (int)w, height = (int)h, player = who;
+}
+// The game draws each player's half in a target of its own, player 1's as wide as where player 2's begins on the screen,
+// and joins them. So a frame that is split has many viewports of that width.
+static struct { int w, n; } widths[8];
+void screen32_viewport(int x, int y, int w, int h) {
+    if (x || y || h != height || w < view || w >= width) return;
+    for (int i = 0; i < 8; i++) {
+        if (widths[i].n && widths[i].w != w) continue;
+        widths[i].w = w, widths[i].n++;
+        return;
     }
+}
+static int split_at(void) {                                // 0: not split
+    int best = 0;
+    for (int i = 1; i < 8; i++)
+        if (widths[i].n > widths[best].n) best = i;
+    int at = widths[best].n >= 8 ? widths[best].w : 0;
+    memset(widths, 0, sizeof widths);
+    return at;
+}
+static double opened;                                      // 0: one view for both, 1: a whole view each
+enum { UNPLACED = 255 };
+static uint8_t openings;                                   // counts its changes, never UNPLACED
+static int shown[4];
+const int *screen32_shown(void) { return view ? shown : NULL; }
+int screen32_crop(int crop[4]) {
+    if (!view) return 0;
+    // While the halves slide apart the view goes along with its player.
+    static int was = -1;
+    int split = split_at();
+    if (!split != !was) rt32_log("screen: %s", split ? "each player has a view" : "both players have one view");
+    was = split;
+    double open = split ? (double)(width - split) / view : 0;
+    if (open != opened) opened = open, openings = (uint8_t)((openings + 1) % UNPLACED);
+    crop[0] = (int)(view / 2 + (player ? 1 : -1) * open * view / 2), crop[1] = 0, crop[2] = view, crop[3] = height;
+    memcpy(shown, crop, sizeof shown);
+    return 1;
+}
+
+void screen32_start(int shaped) {
+    int w, h;
+    size_for(shaped ? wanted() : 16.0 / 9, 32.0 / 9, &w, &h);
+    if (shaped && view) w = 2 * view, h = height;
     float f[9] = {w, h, w / 2.0f, h / 2.0f, -w, -h, -w / 2.0f, -h / 2.0f, (float)w / h};
     if (w == 1280 && h == 720) f[8] = 16.0f / 9;
     memcpy(rt32_screen, f, sizeof f);
@@ -52,6 +109,75 @@ void screen32_start(int shaped) {
     int n = 0;
     for (const Rt32Literal *l = rt32_screen_literals; l->addr; l++, n++) memcpy((void *)(uintptr_t)l->addr, &rt32_screen[l->kind], 4);
     rt32_log("screen: the picture is %dx%d (%.3f:1); %d literals rewritten", w, h, (double)w / h, n);
+}
+
+// While each player has a view, what the layouts show has to go along. The game places a player's things for half of a
+// 1280 wide picture, on both sides of its middle: those at the outer edge of that half go to the edge of the view, those
+// in its middle to the middle of the view. What it shows once for both, such as the time of day, each machine moves to
+// the middle of its player's view.
+//
+// The panes to move are marked in their user data, which no layout of the game uses: {mark, `openings` when it was last
+// placed}. A pane takes a copy of it from the file up to the first 0. All but the distance a SHARED layout moves is the
+// same on both machines.
+enum { SHARED = 1, OWN, GROUP };
+enum { PANE_PARENT = 0x0C, PANE_CHILDREN = 0x10, PANE_FLAGS = 0x40, PANE_MATRIX = 0x50, PANE_NAME = 0x88, PANE_USER = 0xA1 };
+static const struct { const char *name; int mark; } known[] = {
+    {"HUD", OWN}, {"HUD_VS_", OWN}, {"BingoSheetLeft", OWN}, {"BingoSheetRight", OWN}, {"Roulette", OWN},
+    // They stay where they are, like the parts of other layouts: what is shown at a place in the world or at a pane, and what the
+    // game puts into each half.
+    {"ActionMarker", 0}, {"Cursor", 0}, {"PlayerNum", 0}, {"PlayerDown", 0}, {"PikminRuin", 0}, {"RadarIcon", 0},
+    {"HUDBtn", 0}, {"Win_", 0},
+    // The whole picture, on both sides of the middle.
+    {"BlackFade", 0}, {"Wipe", 0}, {"GameMovie", 0},
+};
+static int mark_of(const char *layout) {
+    if (layout[0] == 'P' && layout[1] == 'a' && layout[2] >= 'A' && layout[2] <= 'Z') return 0;    // PaNormalBtn_00
+    for (size_t i = 0; i < sizeof known / sizeof *known; i++) {
+        size_t n = strlen(known[i].name);
+        if (!strncmp(layout, known[i].name, n) && (strcmp(known[i].name, "HUD") || !layout[n])) return known[i].mark;
+    }
+    return SHARED;
+}
+static int is_frame(const char *pane) {                    // only holds a layout's groups, and is the same for both players
+    static const char *const names[] = {"RootPane", "N_All_00", "N_Hide_00", "N_Pause_00", "N_LT_00", "N_LD_00", "N_RD_00", "N_RD_01"};
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (!strcmp(pane, names[i])) return 1;
+    return 0;
+}
+
+#define PANE(p, field) ((uint8_t *)(uintptr_t)(p) + (field))
+static uint32_t word(const uint8_t *at) {
+    uint32_t v;
+    memcpy(&v, at, 4);
+    return v;
+}
+static void place(uint32_t pane) {                         // a pane is only placed again if its flags ask for it
+    if (PANE(pane, PANE_USER)[0]) *PANE(pane, PANE_FLAGS) |= 0x10;
+    uint32_t end = pane + PANE_CHILDREN;
+    if (PANE(pane, PANE_USER)[0] == GROUP) return;
+    for (uint32_t link = word(PANE(pane, PANE_CHILDREN + 4)); link != end; link = word(PANE(link, 4)))
+        if (is_frame((char *)PANE(link - 4, PANE_NAME)) || PANE(link - 4, PANE_USER)[0]) place(link - 4);
+}
+void screen32_place(Cpu32 *c) {
+    uint32_t root = view ? word(PANE(c->r[0], 0x0C)) : 0;
+    if (!root || !PANE(root, PANE_USER)[0] || PANE(root, PANE_USER)[1] == openings) return;
+    PANE(root, PANE_USER)[1] = openings;
+    if (PANE(root, PANE_USER)[0] == SHARED) *PANE(root, PANE_FLAGS) |= 0x10;
+    else place(root);
+}
+void screen32_pane(Cpu32 *c) {
+    if (!view || opened == 0) return;
+    int mark = PANE(c->r[8], PANE_USER)[0];
+    float x;
+    if (mark != SHARED && mark != GROUP) return;
+    memcpy(&x, PANE(c->r[8], PANE_MATRIX + 12), 4);
+    if (mark == SHARED) x += (float)((player ? 1 : -1) * opened * view / 2);
+    else {
+        float out = (fabsf(x) - 160) / 320;
+        out = out < 0 ? 0 : out > 1 ? 1 : out;
+        x += copysignf((float)(out * opened * (view - 640)), x);
+    }
+    memcpy(PANE(c->r[8], PANE_MATRIX + 12), &x, 4);
 }
 
 // A .bflyt file: a header {"FLYT", byte order, header size +6, version, file size +12, sections +16, unused +18}, then
@@ -68,6 +194,7 @@ void screen32_layout(Cpu32 *c) {
     if (memcmp(file, "FLYT", 4) || seen == 0x5A5A) return;     // a file is built more than once
     seen = 0x5A5A;
     memcpy(file + 18, &seen, 2);
+    int mark = 0, below = 0, last_frame = 0;
     for (uint32_t at = header, n = 0, step; n < sections && at + 8 <= size; n++, at += step) {
         uint8_t *p = file + at;
         memcpy(&step, p + 4, 4);
@@ -79,7 +206,17 @@ void screen32_layout(Cpu32 *c) {
             memcpy(own, p + 12, 8);
             if ((own[0] == 1280 || own[0] == 640) && own[1] == 720) own[0] *= width / 1280.0f, own[1] *= height / 720.0f;
             memcpy(p + 12, own, 8);
+            if (view && step > 28) mark = mark_of((char *)p + 28);
         }
+        if (mark && step >= 84 && (!memcmp(p, "pan1", 4) || !memcmp(p, "pic1", 4) || !memcmp(p, "wnd1", 4) || !memcmp(p, "txt1", 4) ||
+                                   !memcmp(p, "prt1", 4))) {
+            // A group is the first pane below the frames.
+            if (!strcmp((char *)p + 12, "RootPane")) p[36] = (uint8_t)mark, p[37] = UNPLACED, below = 0;
+            else if (mark == OWN && !below && !is_frame((char *)p + 12)) p[36] = GROUP, p[37] = UNPLACED;
+            last_frame = is_frame((char *)p + 12);
+        }
+        if (mark && !memcmp(p, "pas1", 4) && (below || !last_frame)) below++;
+        if (mark && !memcmp(p, "pae1", 4) && below) below--;
         if ((memcmp(p, "pic1", 4) && memcmp(p, "wnd1", 4)) || step < 84) continue;
         if (!memcmp(p + 12, "P_Area", 6)) continue;             // pieces of the area map, which has buttons on it
         float pos[2], wh[2];

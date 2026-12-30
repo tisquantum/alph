@@ -181,6 +181,9 @@ void audio_mixer_update_routing(AudioRenderer *r, const uint8_t *splitters, uint
 void audio_mixer_update_effects(AudioRenderer *r);
 void audio_mixer_effect_result(AudioRenderer *r, int id, void *output, unsigned size);
 uint32_t audio_mixer_sink_written(AudioRenderer *r, int id);
+// A host that keeps its own time calls tick(renderer) every period_ns itself, and no thread renders; 0 ns: no longer.
+// NULL, or a call that returns 0: a thread paced by the output device.
+extern int (*audren_clock)(uint64_t period_ns, void (*tick)(void *), void *renderer);
 // Set by a host with a second source of sound (the 32-bit runtime's movies): adds to a block of 48 kHz stereo, before the
 // player's volume.
 extern void (*volatile audren_extra)(float *stereo, int frames);

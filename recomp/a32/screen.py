@@ -11,9 +11,19 @@ and 180 where they are structure offsets or angles, the 320x180 and 1280x720 of 
 KINDS = ('w', 'h', 'w2', 'h2', '-w', '-h', '-w2', '-h2', 'a', 'iw', 'ih', 'iw2', 'ih2', 'w-h', 'pool0', 'pool1', 'block')
 VALUES = (1280.0, 720.0, 640.0, 360.0, -1280.0, -720.0, -640.0, -360.0, 16 / 9, 1280, 720, 640, 360, None, 0x2F80000, 0x2400000, 0x3000000)
 
-# Functions of screen32.c called before the instruction at an address, with that instruction's word for check().
+# Functions of screen32.c and sync32.c called before the instruction at an address, with that instruction's word for check().
 HOOKS = {
     0xfd3d50: ('screen32_layout', 0xe92d4ff0),   # nn::ui2d::Layout builds its panes: r3 is the .bflyt file
+    0xfd4e44: ('screen32_place', 0xe24dd020),    # nn::ui2d::Layout::Calculate: r0 is the layout
+    0xfdbfb8: ('screen32_pane', 0xe5d80040),     # nn::ui2d::Pane has its global matrix anew: r8 is the pane
+    0x10e98f4: ('sync32_random', 0xe8901002),    # sead::Random::getU32
+    # The map of the ground explored so far, which the GPU draws and the game reads back: fog32.c
+    0xce1828: ('fog32_brush', 0xe92d47f0),       # one is cleared at a captain: r0 is the map, r2 the place {x, z}
+    0xce1c3c: ('fog32_buffer', 0xe0807006),      # a saved one goes into the buffer at r0 + r6: r8 is the map
+    0xce1c7c: ('fog32_loaded', 0xe3a01001),      # and is there
+    0xce3e60: ('fog32_read_r5', 0xe0800005),     # the buffer at r0 + r5 is read: r4 holds the map at +0x130
+    0xce1a1c: ('fog32_read_r6', 0xe0800006),     # the buffer at r0 + r6: r4 is the map
+    0xce1d8c: ('fog32_save', 0xe0805005),        # the buffer at r0 + r5: r6 is the map
     # sead::PerspectiveProjection has half its vertical angle, before it takes that angle's sine, cosine and tangent
     0x10e6c94: ('screen32_fov_r0', 0xeeb00a48),
     0x10e6d58: ('screen32_fov_r4', 0xeeb00a48),

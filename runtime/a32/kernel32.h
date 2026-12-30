@@ -13,6 +13,14 @@
 #define STACK_REGION 0x40000000u      // where the SDK maps thread stacks
 #define STACK_REGION_SIZE 0x20000000u
 #define HEAP_ADDR 0x80000000u          // Windows owns the page at 0x7FFE0000
+uint64_t kern32_heap_size(void);
+extern int kern32_lockstep;            // the guest depends on its input alone; set before the first guest thread starts
+uint64_t kern32_now_ns(void);          // the time that waits are measured in: virtual with lockstep
+uint64_t kern32_read_clock(void);
+void kern32_start_clock(uint64_t ns);  // moves the start of the virtual time
+void kern32_sleep_until(uint64_t ns);
+void kern32_timer(uint64_t period_ns, void (*fn)(void *), void *arg);   // lockstep: called while no guest thread runs
+void kern32_timer_stop(void (*fn)(void *), void *arg);
 #define HEAP_MAX 0x70000000u           // the game takes 0x60900000 and 0x3400000 at once
 #define MEMORY_TOTAL (HEAP_MAX + MEMORY_FIXED)   // the game makes all of it but the used part its heap
 #define MEMORY_FIXED 0x06000000ull    // code, stacks and thread-local storage counted as used

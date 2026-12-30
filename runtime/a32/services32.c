@@ -55,7 +55,7 @@ static void no_network(Cpu32 *c) { c->r[0] = RESULT(110, 1111); }   // any failu
 
 // ---- nn::time
 static void current_time(Cpu32 *c) {                       // (PosixTime *out)
-    st_u64(c->r[0], (uint64_t)time(NULL));
+    st_u64(c->r[0], sync32_on() ? sync32_time() : (uint64_t)time(NULL));
     c->r[0] = 0;
 }
 
@@ -72,7 +72,8 @@ static void put_calendar(uint32_t out, const struct tm *t) {   // CalendarTime: 
 static void to_calendar(Cpu32 *c) {                        // (CalendarTime *, CalendarAdditionalInfo *, const PosixTime &)
     struct tm t;
     uint32_t info = c->r[1];
-    if (!plat_localtime((int64_t)ld_u64(c->r[2]), &t)) rt32_fatal("nn::time: %lld is no date", (long long)ld_u64(c->r[2]));
+    int64_t when = (int64_t)ld_u64(c->r[2]);                // sync32_time is the host player's local time already
+    if (!(sync32_on() ? plat_gmtime(when, &t) : plat_localtime(when, &t))) rt32_fatal("nn::time: %lld is no date", (long long)ld_u64(c->r[2]));
     if (c->r[0]) put_calendar(c->r[0], &t);
     if (info) {                                            // int32 day of week, day of year, then the time zone
         memset((void *)(uintptr_t)info, 0, 24);
@@ -80,7 +81,7 @@ static void to_calendar(Cpu32 *c) {                        // (CalendarTime *, C
         st_u32(info + 4, (uint32_t)t.tm_yday);
         memcpy((void *)(uintptr_t)(info + 8), "LOCAL", 5);
         st_u8(info + 16, t.tm_isdst > 0);
-        st_u32(info + 20, (uint32_t)(-plat_tz_west() + (t.tm_isdst > 0 ? 3600 : 0)));
+        st_u32(info + 20, sync32_on() ? 0 : (uint32_t)(-plat_tz_west() + (t.tm_isdst > 0 ? 3600 : 0)));
     }
     c->r[0] = 0;
 }

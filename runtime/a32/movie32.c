@@ -45,7 +45,7 @@ typedef struct {
     PlatMutex mu;
     PlatCond work, idle;
     PlatThread *thread;
-    int busy, quit;
+    int busy, no_slot, quit;                 // no_slot: the thread waits until an output buffer comes back
     uint64_t gen;                            // changes when queued work is thrown away
 } Movie;
 
@@ -64,6 +64,9 @@ static Movie *find(uint32_t guest) {
     return m;
 }
 
+static int free_slot(const Movie *m);
+static void decoded_all(Movie *m);
+
 // ---- events, signalled when no lock is held: the woken thread calls straight back in
 typedef struct { uint32_t ev[EVENTS * MAX_MOVIES]; int n; } Signals;
 static void collect(Movie *m, Signals *s) {                                  // m->mu held
@@ -75,10 +78,17 @@ static void collect(Movie *m, Signals *s) {                                  // 
 }
 static void leave(Cpu32 *c, Movie *m, uint32_t status) {                     // unlocks, signals, returns status
     Signals s = {0};
+    decoded_all(m);
     collect(m, &s);
     plat_mutex_unlock(&m->mu);
     for (int i = 0; i < s.n; i++) rt32_call(c, fn_signal, s.ev[i], 0, 0, 0);
     c->r[0] = status;
+}
+
+// Lockstep: the decoding thread has done all it can before the guest goes on, however fast the host is. m->mu held.
+static void decoded_all(Movie *m) {
+    if (kern32_lockstep)
+        while (!m->quit && (m->busy ? !(m->no_slot && free_slot(m) < 0) : m->started && m->npending)) plat_cond_wait(&m->idle, &m->mu);
 }
 
 // ---- the decoding thread
@@ -89,7 +99,8 @@ static int free_slot(const Movie *m) {
 }
 static int wait_slot(Movie *m, uint64_t gen) {                               // m->mu held; -1 when the work is thrown away
     int slot = -1;
-    while (m->gen == gen && !m->quit && (slot = free_slot(m)) < 0) plat_cond_wait(&m->work, &m->mu);
+    while (m->gen == gen && !m->quit && (slot = free_slot(m)) < 0) m->no_slot = 1, plat_cond_broadcast(&m->idle), plat_cond_wait(&m->work, &m->mu);
+    m->no_slot = 0;
     return m->gen == gen && !m->quit ? slot : -1;
 }
 static void publish(Movie *m, int slot, unsigned flags, int64_t time, int bytes) {
@@ -209,7 +220,9 @@ void movie32_frame(Cpu32 *c) {
         Movie *m = movies[i];
         if (!m) continue;
         plat_mutex_lock(&m->mu);
-        if (m->started) hand_over(m, plat_now_ns());
+        decoded_all(m);
+        if (m->started) hand_over(m, kern32_now_ns());
+        decoded_all(m);
         collect(m, &s);
         plat_mutex_unlock(&m->mu);
     }

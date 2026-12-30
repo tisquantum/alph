@@ -70,6 +70,7 @@ typedef struct Mixer {
     unsigned reported;                             // one-time reports
     float voice_scratch[6][MAX_FRAME], filter_scratch[MAX_FRAME], output_scratch[MAX_FRAME * OUT_MAX];
     double level_sum, level_peak; uint64_t level_count, level_frames; int first_sound_logged;
+    double queued;                                 // follow_clock's average, frames
     int prefill;                                   // render blocks
 } Mixer;
 
@@ -291,12 +292,25 @@ static void ring_pull(Mixer *m, float *out, uint32_t frames) {
     atomic_store_explicit(&m->rd, rd + n, memory_order_release);
 }
 
+// A host with a clock of its own (audren_clock) renders by that and not by the device's, and the two never run equally
+// fast: the queue would run dry or pile up every few seconds. So the device plays up to 1 % faster or slower, which
+// nobody hears, by how far the queue is from its target.
+#define CLOCKED_PREFILL_MS 80                              // such a host renders in bursts, one for each picture
+static void follow_clock(Mixer *m, SDL_AudioStream *stream) {
+    double have = (double)(atomic_load(&m->wr) - atomic_load(&m->rd)), want = (double)m->frame * m->prefill;
+    if (!m->ready || want <= 0) { m->queued = want; return; }
+    m->queued += (have - m->queued) * 0.03;                // over about a second
+    double off = (m->queued - want) / want * 0.02;
+    SDL_SetAudioStreamFrequencyRatio(stream, (float)(1 + (off > 0.01 ? 0.01 : off < -0.01 ? -0.01 : off)));
+}
+
 static void SDLCALL sdl_pull(void *user, SDL_AudioStream *stream, int additional, int total) {
     (void)total;
     Mixer *m = user;
     float tmp[OUT_MAX * 1024];
     const uint32_t frame_bytes = (uint32_t)m->channels * sizeof(float);
     atomic_store_explicit(&m->pulled_ns, kern_now_ns(), memory_order_release);
+    if (audren_clock) follow_clock(m, stream);
     while (additional > 0) {
         uint32_t frames = (uint32_t)additional / frame_bytes;
         if (!frames) break;
@@ -571,7 +585,7 @@ void audio_mixer_open(AudioRenderer *r) {
     if (!m->sink_address || !m->sink_size || !m->sink_offset || !m->sink_old || !m->sink_written)
         rt_fatal("audio sink state allocation");
     const char *pe = cfg_get("TOTK_AUDIO_PREFILL_MS");
-    m->prefill = prefill_blocks_for(pe);
+    m->prefill = audren_clock && (!pe || !*pe) ? CLOCKED_PREFILL_MS / 5 : prefill_blocks_for(pe);
     if (m->prefill < 0) {
         rt_log("audio: TOTK_AUDIO_PREFILL_MS=%s is not 0..500 ms: using %d", pe, PREFILL_DEFAULT_MS);
         m->prefill = PREFILL_DEFAULT_MS / 5;

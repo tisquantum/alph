@@ -28,7 +28,7 @@ Alph is a static recompilation of *Pikmin 3 Deluxe* (title `0100F4C009322000`, u
 | Input | `input32.c`, `glyphs32.c`, `settings32.c` | gamepads, keyboard and mouse through the TotK port's input code; rebindable; the prompts show the device in use |
 | Audio | `audio32.c` | the game's SDK talks to the repository's `audren:u` and its mixer, as TotK's does |
 | Movies | `movie32.c`, `media_win.c` | the game's own player and MP4 reader, with Windows' H.264 and AAC decoders |
-| Run | `runtime/a32/boot32.c` | the title screen, the menus, the cutscenes, play in the levels, split-screen co-op, bingo battle, the end of a day and its save |
+| Run | `runtime/a32/boot32.c` | the title screen, the menus, the cutscenes, play in the levels, split-screen and online co-op, bingo battle, the end of a day and its save |
 
 The title screen holds the game's own 30 frames per second, and 60 with `--interval 1` (measured on an RTX 5070 Ti). Two things the game does every frame are handled for that: it submits about 1,800 command buffers one by one, which `nvn32.c` holds back and submits together (`submit`); and it lays about 35 short-lived render targets over the same storage, whose images `vk_memory.c` keeps for the next request (`vk_image_keep_mib`, off for TotK). At 60 the game runs too fast: the title screen gives way to the opening movie after about 4,100 frames at either rate. `devices32.c` reports a 60 Hz display. Scripted play has gone as far as the first yellow Pikmin in the opening level.
 
@@ -61,7 +61,7 @@ The game composes 3D and layouts alike for 1280x720, so the picture itself becom
 - movies (`screen32_movie`): 16:9 in the middle, on black;
 - memory: agl's render texture pools and the largest block they may come in grow with the picture.
 
-The HUD stays in the middle 16:9 of a wide picture instead of moving to its edges. In split screen this puts the first player's a quarter of the way into their half.
+The HUD stays in the middle 16:9 of a wide picture instead of moving to its edges. In split screen on one machine this puts the first player's a quarter of the way into their half; online it is placed for each player's own screen.
 
 ## Controls
 
@@ -85,6 +85,31 @@ Any gamepad SDL knows works, with rumble and, where the pad has them, motion sen
 Esc releases the mouse. The defaults are the `ALPH` table of `runtime/input_map.c`.
 
 The game writes its buttons as characters of two picture fonts (`picture_font`, `picture_font_S`). `glyphs32.c` finds their textures in memory and redraws the button cells when the player changes device or bindings: keys and mouse buttons, LB, RB, LT, RT, Menu and View, or PlayStation's shapes. Nothing is added to the game's files and no picture is shipped. Two things do not follow the device: the title screen's "Press L+R", which is written in letters (Z and X on the keyboard), and the drawing of a Switch controller in the Control Guide.
+
+## Online co-op
+
+Two players on two PCs play the story in co-op or a bingo battle, each with a whole screen. Both need their own dump, the same build of Alph and the same version of the game.
+
+```powershell
+build\pikmin3\alph.exe --romfs <dump>\romfs --host                              # player 1; UDP port 35100, --port N for another
+build\pikmin3\alph.exe --romfs <dump>\romfs --join <the host's address>         # player 2; --join NAME, IPv4 or IPv6
+```
+
+Over the internet the host has to open the port in their router. Where that is not possible, run `tools/alph_relay.py` (Python 3, nothing else) on a machine both can reach. It passes the packets of a room from one player to the other, and both start the game with `--relay <its address> --room <any name>`, one of them with `--host` as well.
+
+The host's save, date and aspect ratio count for both; the joiner plays with a copy of that save, in `<save>-online`, and keeps their own as it is. Story co-op is chosen in the game's menus as with two controllers: the game sees both players' controllers on both machines. A line above the game says when it waits for the other player. After 30 seconds without a word from the joiner the host's game goes on alone; without the host the joiner's ends. Play then goes on from the host's last save, with both starting again.
+
+How it works:
+
+- **Lockstep** (`sync32.c`, `net32.c`): both machines run the whole game and exchange only what is pressed, once for each step of the simulation. Input takes effect 1 to 12 steps later, by the round trip measured at the start (2 steps at 60 ms). Every packet repeats what the other side has not confirmed, so a lost one costs nothing if the next arrives in time.
+- **The same game on both** (`kernel32.c`, `kern32_lockstep`): one guest thread runs at a time, in an order that depends on the guest alone. Time is virtual: it stands still while a thread can run and jumps to the next event when all wait; the display's refresh and the audio renderer are such events. A thread that waits in a loop gives way (`rt32_spin`, for loops that `gen.py` recognises), and every 20,000 indirect calls the turn goes to a thread of another core (`rt32_turn`).
+- **What the GPU computes** must not reach the simulation, as two makes of GPU do not round alike. The one case found is the map of the explored ground, which the game reads back to decide which icons to show; `fog32.c` computes the one it reads.
+- **Checksums**: each packet carries one over the random numbers drawn and the virtual clock. If they differ, the host goes on alone and the joiner's game ends with a message.
+- **A screen each** (`screen32.c`): the picture is twice as wide as a view, so each half of the split screen is a whole view, and each machine shows its player's half. Menus and cutscenes, which the game draws once, are shown from the middle. While the screen is split, layouts of one player go to the edges of their view and shared ones to the middle of each view (`known`).
+
+Measured on one PC with an RTX 5070 Ti, both games at twice the game's speed (`--interval 1`): 55 to 58 of 60 frames a second each. Two bingo battles at 21:9 with random input from both players, 14,000 steps, one game with a GPU and one without: no difference. Story co-op through a relay with 60 ms round trip and 3 % loss, 11,000 steps: none. Not tried yet: two PCs, processors or GPUs of different makes, a whole day, saving, and the areas after the first. Lockstep needs one processor core to run the game alone, so a slow processor holds both players back. Sound breaks off while a level loads, as the game stands still then.
+
+For tests, `ALPH_SYNC=<prefix>` records every random draw and the clock of a run and `tools\alph_sync.py` compares two such records; `ALPH_SYNC_DUMP=<step>,...` adds the heap. `ALPH_NET_STRICT=1` ends both games at a difference, `ALPH_NET_DELAY=N` sets the input delay, and the relay's `--delay`, `--jitter` and `--loss` make a bad connection.
 
 ```powershell
 python -m venv .venv
@@ -119,7 +144,7 @@ Each stage is needed by the ones after it.
 6. **Aspect ratios 16:10, 21:9, 2.4:1, 32:9.** Done, see Aspect ratios. Left: the HUD at the edges of the screen.
 7. **Input.** Rebindable keyboard and mouse, controllers, and glyphs for the device in use: done, see Controls. Left: aiming the throw cursor with the mouse, which now turns the camera, and a screen to rebind on instead of `alph.ini`.
 8. **Unlocked frame rate.** See below.
-9. **Online co-op.** See below.
+9. **Online co-op.** Works on one PC, see Online co-op. Left: two PCs, and long play.
 
 ### Frame rate and online play are one design
 
@@ -131,11 +156,4 @@ A possible order, not tried yet: decisions (AI, timers, spawns, the day's clock)
 
 Online play adds a rule: two machines stepping at different rates compute different games. In a session both use one agreed step rate, which the slower machine has to hold. Offline the rate is free.
 
-Online co-op runs the split-screen game on both machines, each drawing only its own player's view at full screen. The machines exchange controller input for each simulation step, not world state (lockstep with input delay). This fits a game with about a hundred Pikmin plus enemies, whose state is large but whose input is small. It needs:
-
-- the two simulations to stay identical: random seeds, the clock, file load completion and the order of worker threads have to be the same on both sides. Both run the same lifted code, so arithmetic already agrees;
-- a hash of the game state every few steps, to detect a divergence and resynchronise from a save state;
-- the second view's draw and culling switched off without changing what the simulation does with it;
-- a transport with NAT traversal. Nintendo's servers and NEX are not used.
-
-Whether the simulation can be made deterministic is the main risk of the whole project. A first measurement: two runs of 4,000 frames with the same input script, into play in area A, ended with 66 of the 2.56 million words of `main`'s data and code different. Most are clocks, thread and buffer state; one is a random generator, on the same sequence in both runs but two draws apart. The heap, where the creatures live, has not been compared, and neither have the runs step by step. That comes next.
+Online co-op, built first at the game's own 30 steps, is described above. What is left there: the other player's view is drawn and then not shown, which costs the GPU time; and finding each other without an address or a relay.

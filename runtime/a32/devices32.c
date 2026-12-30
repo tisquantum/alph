@@ -31,11 +31,17 @@ static void new_object(Cpu32 *c) {                         // (T **out, ...): th
     c->r[0] = 0;
 }
 
+static void vsync_tick(void *arg) {
+    (void)arg;
+    for (int i = 0; i < nvsync; i++) kern32_event_signal(vsync_events[i]);
+}
+
 static void vsync_event(Cpu32 *c) {                        // (SystemEventType *, Display *)
     if (nvsync == 8) rt32_fatal("nn::vi: more than 8 vsync events");
     vsync_events[nvsync] = host32_system_event(c, c->r[0], 1);    // EventClearMode_AutoClear
     __atomic_store_n(&nvsync, nvsync + 1, __ATOMIC_RELEASE);
-    if (nvsync == 1 && !plat_thread_spawn(vsync_thread, NULL, "vsync", 0)) rt32_fatal("cannot start the vsync thread");
+    if (nvsync == 1 && kern32_lockstep) kern32_timer(16666667, vsync_tick, NULL);
+    else if (nvsync == 1 && !plat_thread_spawn(vsync_thread, NULL, "vsync", 0)) rt32_fatal("cannot start the vsync thread");
     c->r[0] = 0;
 }
 

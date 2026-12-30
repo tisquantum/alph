@@ -94,6 +94,34 @@ class Module:
         out.append('}')
         return '\n'.join(out)
 
+    def spins(self, t, a):
+        """Whether the branch at a back to t only waits for another thread: it reads the same memory again and again."""
+        if not 8 <= a - t <= 48:
+            return False
+        bases, written = set(), set()
+        for x in range(t, a, 4):
+            w = self.code.word(x)
+            if w & 0xFFFFFF00 == 0xF57FF000 or w & 0x0FFFFF00 == 0x0320F000:      # barriers and CLREX; NOP, YIELD, WFE
+                continue
+            if w >> 28 == 15:
+                return False
+            if w & 0x0F000000 == 0x0A000000 and w >> 28 != 14 and not t <= branch_target(w, x) <= a:  # a way out
+                continue
+            if w & 0x0E100000 == 0x04100000 and w & 0x01200000 == 0x01000000:     # LDR, LDRB: immediate, no writeback
+                bases.add(w >> 16 & 15)
+                written.add(w >> 12 & 15)
+            elif w & 0x0F900FFF == 0x01900F9F:                                    # LDREX, LDREXB
+                bases.add(w >> 16 & 15)
+                written.add(w >> 12 & 15)
+            elif w & 0x0F900FFF == 0x01900C9F:                                    # LDA, LDAB
+                bases.add(w >> 16 & 15)
+                written.add(w >> 12 & 15)
+            elif w & 0x0C000000 == 0 and w & 0x01900000 == 0x01100000 and w & 0x02000090 != 0x90:  # TST, TEQ, CMP, CMN
+                pass
+            else:
+                return False
+        return bool(bases) and not bases & written
+
     def insn(self, a, w, jump, calls, stats):
         """(C, whether control may continue at a + 4)."""
         base, k = self.base, cond(w)
@@ -102,6 +130,9 @@ class Module:
         if w >> 28 != 15 and w >> 25 & 7 == 5:
             t = branch_target(w, a)
             if not w >> 24 & 1:
+                if self.spins(t, a):
+                    stats['spin loops'] += 1
+                    return wrap(f'if (UNLIKELY(kern32_lockstep)) rt32_spin(c); {jump(t)}'), not always
                 return wrap(jump(t)), not always
             if t not in self.start_set:
                 stats['bad target'] += 1

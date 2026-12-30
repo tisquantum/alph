@@ -20,6 +20,10 @@ void devices32_bind(void);
 void input32_bind(void);
 void glyphs32_texture(uint32_t mem, uint32_t w, uint32_t h, uint32_t size);   // glyphs32.c: a texture was set up
 void glyphs32_frame(void);
+void screen32_view(uint32_t *w, uint32_t *h);      // the shape alph.ini asks for, as a size
+void screen32_online(uint32_t w, uint32_t h, int player);   // two such views side by side, of which this machine shows one
+void screen32_viewport(int x, int y, int w, int h);
+int screen32_crop(int crop[4]);       // once a frame: the part of the picture to show, 0 for all of it
 int screen32_take_clear(void);        // 1 once after a movie moved to the middle of a picture of another shape
 void settings32_start(void);                               // settings32.c: alph.ini
 void settings32_frame(void);
@@ -28,9 +32,17 @@ void movie32_frame(Cpu32 *c);                             // before each present
 // Makes the SystemEventType at event one that the host signals through the returned handle.
 uint32_t host32_system_event(Cpu32 *c, uint32_t event, uint32_t clear_mode);
 void nvn32_bind(void);
+void notice32(const char *text, double seconds);          // a line above the game (notice32.c); 0 s: until the next, NULL: none
+_Noreturn void notice32_fatal(const char *text);           // shows it for a moment, then stops the game
 uint64_t nvn32_presents(void);       // frames the game has shown
 void nvn32_report(void);
 extern int nvn32_interval;
+void sync32_start(void);              // sync32.c, ALPH_SYNC
+void sync32_step(void);
+int sync32_input(int player, uint64_t *buttons, int32_t stick[4]);   // online: the step's input of player 0 or 1
+int sync32_player(void);              // online: which player plays at this machine, else -1
+int sync32_on(void);
+uint64_t sync32_time(void);           // the date while sync32_on, in seconds since 1970
 void test32_frame(void);             // boot32.c, --progress
 void prof32_start(const char *file, uint64_t after_ms);   // prof32.c, --profile
 void prof32_write(void);

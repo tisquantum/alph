@@ -9,6 +9,8 @@
 #include "gfx32.h"
 #include "layout.h"
 #include "services32.h"
+#include "net32.h"
+#include "sha256.h"
 
 #define EXPORT_TABLE(name, ...) extern const Rt32Fn name##_fns[]; extern const uint32_t name##_fn_count;
 MODULES(EXPORT_TABLE)
@@ -50,6 +52,7 @@ void rt32_backtrace(const Cpu32 *c, int max) {
 }
 
 static void finish(void) {
+    net32_stop();
     fflush(stderr);
     for (int m = 0; dump_dir && m < rt32_module_count; m++) {
         char path[600];
@@ -159,6 +162,7 @@ __attribute__((noinline, cold, noreturn)) static void bad_dispatch(Cpu32 *c) {
 
 void rt32_dispatch(Cpu32 *c) {
     if (UNLIKELY(c->preempt)) rt32_preempt(c);
+    if (UNLIKELY(--c->turns < 0)) rt32_turn(c);
     uint32_t pc = c->r[15];
     for (int m = 0; m < rt32_module_count; m++) {
         uint32_t off = pc - rt32_modules[m].base;
@@ -190,6 +194,7 @@ void rt32_trap(Cpu32 *c, uint32_t pc, uint32_t word) {
 }
 
 uint64_t rt32_counter(void) {
+    if (kern32_lockstep && kern32_cpu()) return kern32_read_clock() * 12 / 625;
     static LARGE_INTEGER f;
     LARGE_INTEGER t;
     if (!f.QuadPart) QueryPerformanceFrequency(&f);
@@ -234,6 +239,7 @@ static void map(uint32_t addr, uint64_t size, DWORD type) {
         rt32_fatal("cannot map %#llx bytes at guest address %#x (error %lu)", (unsigned long long)size, addr, GetLastError());
 }
 
+static uint8_t game_id[32];             // of the modules: online both players need the same
 static void load_images(const char *dir) {
     for (int m = 0; m < rt32_module_count; m++) {
         const Rt32Module *M = &rt32_modules[m];
@@ -243,6 +249,9 @@ static void load_images(const char *dir) {
         FILE *f = fopen(path, "rb");
         if (!f || fread((void *)(uintptr_t)M->base, 1, M->size, f) != M->size) rt32_fatal("cannot read %s", path);
         fclose(f);
+        uint8_t both[64];
+        memcpy(both, game_id, 32), sha256((void *)(uintptr_t)M->base, M->size, both + 32);
+        sha256(both, sizeof both, game_id);
         fn_at[m] = calloc(M->text_size / 4 + 1, sizeof(Fn32));
         for (uint32_t i = 0; i < *M->fn_count; i++) fn_at[m][(M->fns[i].addr - M->base) >> 2] = M->fns[i].fn;
         rt32_log("boot: %-8s at %#x, %u functions", M->name, M->base, *M->fn_count);
@@ -312,6 +321,8 @@ int main(int argc, char **argv) {
     int test = 0, bare = 0, shaders = 0;                     // --bare: no host services, so the run ends at the first one the guest asks for
     DWORD limit = INFINITE;
     PlatThread *warm = NULL;
+    Net32Options net = {0};
+    char area[8] = "";
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace")) rt32_trace_svc = 1;
         else if (!strcmp(argv[i], "--bare")) bare = kern32_no_services = 1;
@@ -329,6 +340,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) _putenv_s("TOTK_INPUT_SCRIPT", argv[++i]);
         else if (!strcmp(argv[i], "--interval") && i + 1 < argc) nvn32_interval = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--profile") && i + 1 < argc) prof32_start(argv[++i], 15000);
+        else if (!strcmp(argv[i], "--host")) net.host = 1;
+        else if (!strcmp(argv[i], "--join") && i + 1 < argc) net.join = argv[++i];
+        else if (!strcmp(argv[i], "--relay") && i + 1 < argc) net.relay = argv[++i];
+        else if (!strcmp(argv[i], "--room") && i + 1 < argc) net.room = argv[++i];
+        else if (!strcmp(argv[i], "--port") && i + 1 < argc) net.port = (uint16_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) limit = 1000 * (DWORD)atoi(argv[++i]);
         else dir = argv[i];
@@ -342,6 +358,7 @@ int main(int argc, char **argv) {
         fputs("usage: alph --romfs DIR [--save DIR] [--gpu null] [--frames N [--shot FILE.png [--every M]]]\n"
               "            [--input SCRIPT] [--interval N] [--profile FILE] [--seconds N] [--course mapA]\n"
               "            [--progress N] [--trace]\n"
+              "            [--host [--port N] | --join ADDRESS | --relay ADDRESS --room NAME [--host]]\n"
               "            [--bare] [--kernel-test] [--dump DIR] [generated dir]\n"
               "       alph --prepare-shaders | --warm-shaders\n", stderr);
         return 2;
@@ -350,7 +367,7 @@ int main(int argc, char **argv) {
     load_symbols(dir);
     load_images(dir);
     screen32_start(0);
-    if (course) rename_course(course);
+    if (course) snprintf(area, sizeof area, "%s", course);
     map(TLS_ADDR, TLS_REGION_SIZE, MEM_RESERVE | MEM_COMMIT);
     map(STACK_ADDR, STACK_SIZE, MEM_RESERVE | MEM_COMMIT);
     if (!plat_mem_reserve(STACK_REGION, STACK_REGION_SIZE, 0) || !plat_mem_reserve(HEAP_ADDR, HEAP_MAX, 1))
@@ -365,6 +382,9 @@ int main(int argc, char **argv) {
         nvn32_bind();
         gfx32_start(gpu);
         settings32_start();
+        if (net.host || net.join || net.relay) save = sync32_online(&net, game_id, save, area, &test_progress);
+        sync32_start();
+        if (area[0]) rename_course(area);
         screen32_start(1);
         vk_pipeline_async_enable();
         warm = plat_thread_new(prewarm, NULL, "prewarm");

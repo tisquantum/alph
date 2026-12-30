@@ -41,7 +41,7 @@ SHARED += [COMMON / f for f in ('audio_cat.c', 'audio_effects.c', 'audio_mixer.c
                                 'vk_vma.cpp', 'write_png.c')]
 TOOLCHAIN = ROOT / 'toolchain'
 VULKAN_HEADERS = ('https://github.com/KhronosGroup/Vulkan-Headers.git', 'v1.4.372')
-LIBS = ['-lbcrypt', '-ldwmapi', '-lgdi32', '-limm32', '-lole32', '-lpsapi', '-lshell32', '-luser32', '-luuid', '-lwinmm']
+LIBS = ['-lbcrypt', '-ldwmapi', '-lgdi32', '-limm32', '-lole32', '-lpsapi', '-lshell32', '-luser32', '-luuid', '-lwinmm', '-lws2_32']
 CFLAGS = ['-O2', '-g0', '-std=gnu11', '-ffp-contract=off', '-fno-strict-aliasing', '-fwrapv', '-fno-sanitize=all',
           '-fno-asynchronous-unwind-tables', '-Wno-unused-label', '-Wno-unused-variable']
 
@@ -116,6 +116,12 @@ def translator(out):
     build_xlate.write_identity(out / build_xlate.EXE)
 
 
+def copy_new(src, dst):
+    """A copy that is there already is left alone: a running game holds it open."""
+    if not dst.exists() or dst.read_bytes() != src.read_bytes():
+        shutil.copy2(src, dst)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--gen', type=Path, default=ROOT / 'generated' / 'pikmin3')
@@ -182,7 +188,7 @@ def main():
     r = subprocess.run([*(CXX.get(a, a) for a in cc), '-O2', '-g0', f'@{rsp}', str(vulkan), str(sdl / 'lib' / 'libSDL3.dll.a'), *LIBS, '-o', str(exe)], capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stderr[:4000])
-    shutil.copy2(sdl / 'bin' / 'SDL3.dll', args.out / 'SDL3.dll')
+    copy_new(sdl / 'bin' / 'SDL3.dll', args.out / 'SDL3.dll')
     print(f'{exe}: {exe.stat().st_size / 1e6:.0f} MB')
     if args.xlate:
         translator(args.out)

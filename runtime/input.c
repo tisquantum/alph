@@ -280,10 +280,13 @@ static void script_load(void) {
 // a gamepad combo can count a scripted press as the gamepad's without counting the keys bound to the same buttons
 static uint64_t script_seen;
 
+static _Atomic int64_t script_step = -1;
+void input_script_step(int64_t step) { script_step = step; }
+
 static void script_apply(int player, uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     if (!script_state) script_load();
     if (!script_n) return;
-    uint64_t fr = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), tick = frame_step_ticks();
+    uint64_t fr = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), tick = script_step >= 0 ? (uint64_t)script_step : frame_step_ticks();
     int64_t w = frame_step_world_us();
     for (int i = 0; i < script_n; i++) {
         ScriptEv *e = &script_ev[i];

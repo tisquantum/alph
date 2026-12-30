@@ -14,6 +14,7 @@ void gfx32_shot(const char *path, uint64_t frame, uint64_t every);
 __attribute__((noreturn, format(printf, 1, 2))) void rt32_fatal(const char *fmt, ...);
 __attribute__((format(printf, 1, 2))) void rt32_log(const char *fmt, ...);
 uint64_t rt32_counter(void);
+const int *screen32_shown(void);      // the part of the picture last presented (x, y, w, h), NULL for all of it
 void kern32_away(void);
 void kern32_back(void);
 const char *rt32_describe(uint32_t addr, char *buf, size_t n);
@@ -29,6 +30,7 @@ void ipc32_svc(uint32_t r[4], uint32_t n, uint32_t message_buffer);
 void ipc_handle_closed(int kind, void *object);
 
 // audio_mixer.c: a second source of sound (audren.h).
+extern int (*audren_clock)(uint64_t period_ns, void (*tick)(void *), void *renderer);
 extern void (*volatile audren_extra)(float *stereo, int frames);
 
 // The renderer's shader and pipeline caches (vk_pipeline.c)

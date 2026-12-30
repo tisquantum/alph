@@ -30,7 +30,9 @@ static void full_key_states(Cpu32 *c) {                    // (state *, int coun
     if (is_player(c->r[2])) {
         uint64_t buttons;
         int32_t s[4];
-        if (is_player_1(c->r[2])) input_poll(&buttons, &s[0], &s[1], &s[2], &s[3]);
+        if (is_player_1(c->r[2])) sync32_step();
+        if (sync32_input(!is_player_1(c->r[2]), &buttons, s)) {}
+        else if (is_player_1(c->r[2])) input_poll(&buttons, &s[0], &s[1], &s[2], &s[3]);
         else input_player_2_poll(&buttons, &s[0], &s[1], &s[2], &s[3]);
         st_u64(out + 8, buttons);
         memcpy(PTR(out + 16), s, sizeof s);
@@ -89,7 +91,9 @@ static void vibrate(uint32_t handle, uint32_t v) {
     uint16_t high = rumble_motor(fmaxf(m->high[0], m->high[1]), curve, strength);
     int changed = low != m->motor[0] || high != m->motor[1];
     if (changed ? now - m->sent > 10000000 || !(low | high) : (low | high) && now - m->sent > 50000000) {
-        if (player) input_player_2_rumble(low, high, low | high ? 250 : 0);
+        if (sync32_player() >= 0) {
+            if (player == (uint32_t)sync32_player()) input_rumble(low, high, low | high ? 250 : 0);
+        } else if (player) input_player_2_rumble(low, high, low | high ? 250 : 0);
         else input_rumble(low, high, low | high ? 250 : 0);
         m->motor[0] = low;
         m->motor[1] = high;
@@ -120,12 +124,12 @@ static void six_axis_start(Cpu32 *c) {
     }
     c->r[0] = 0;
 }
-// Newest first. Without a gyro the controller lies still and is not marked connected.
+// Newest first. Without a gyro, and in lockstep, whose players only exchange buttons and sticks, the controller lies still and is not marked connected.
 static int six_axis_fill(uint32_t out, int max, uint32_t handle) {
     static const MotionState rest = {.acc = {0, 0, -1}, .dir = {1, 0, 0, 0, 1, 0, 0, 0, 1}};
     MotionState *s = PTR(out);
     if (max <= 0) return 0;
-    int n = ld_u32(handle) == SIX_AXIS_FULL_KEY && input_motion_enabled() ? motion_read(motion_global(), s, max, plat_now_ns()) : 0;
+    int n = ld_u32(handle) == SIX_AXIS_FULL_KEY && input_motion_enabled() && !kern32_lockstep ? motion_read(motion_global(), s, max, plat_now_ns()) : 0;
     if (!n) s[n++] = rest;
     for (int i = n; i < max; i++) s[i] = s[n - 1];
     return n;
@@ -135,7 +139,8 @@ static void six_axis_states(Cpu32 *c) { c->r[0] = six_axis_fill(c->r[0], (int)c-
 
 static void controller_applet(Cpu32 *c) {                  // (ControllerSupportResultInfo *, const ControllerSupportArg &)
     int least = (int8_t)ld_u8(c->r[1]), most = (int8_t)ld_u8(c->r[1] + 1), two = 0;   // players
-    if (least >= 2) two = input_player_2(1);
+    if (sync32_player() >= 0) two = least >= 2;            // the other player is at their own machine
+    else if (least >= 2) two = input_player_2(1);
     else input_player_2(0);
     if (two != __atomic_exchange_n(&player_2, two, __ATOMIC_ACQ_REL) && style_events[1]) kern32_event_signal(style_events[1]);
     rt32_log("input: the controller dialog for %d to %d players: %d", least, most, 1 + two);

@@ -33,6 +33,7 @@ typedef struct Cpu32 {
         double f64[32];
     };
     int preempt;                     // a better thread waits for this one's virtual core (kernel32.c)
+    int turns;                       // calls by address until rt32_turn
 } Cpu32;
 
 typedef void (*Fn32)(Cpu32 *c);
@@ -40,9 +41,21 @@ typedef void (*Fn32)(Cpu32 *c);
 void rt32_dispatch(Cpu32 *c);                          // tail-calls the function at c->r[15]
 void rt32_svc(Cpu32 *c, uint32_t n);
 void rt32_preempt(Cpu32 *c);                           // gives the virtual core to the thread that asked for it
+extern int kern32_lockstep;          // one guest thread runs at a time: a loop that waits for another lets it run
+void rt32_spin(Cpu32 *c);
+void rt32_turn(Cpu32 *c);                              // after Cpu32.turns calls by address
 extern uint32_t rt32_screen[17];     // the size of the picture (screen32.c)
 void screen32_layout(Cpu32 *c);      // hooks in lifted code: recomp/a32/screen.py HOOKS
+void fog32_brush(Cpu32 *c);
+void fog32_buffer(Cpu32 *c);
+void fog32_loaded(Cpu32 *c);
+void fog32_read_r5(Cpu32 *c);
+void fog32_read_r6(Cpu32 *c);
+void fog32_save(Cpu32 *c);
+void screen32_place(Cpu32 *c);
+void screen32_pane(Cpu32 *c);
 void screen32_movie(Cpu32 *c);
+void sync32_random(Cpu32 *c);
 void screen32_fov_r0(Cpu32 *c);
 void screen32_fov_r4(Cpu32 *c);
 void screen32_fov_new(Cpu32 *c);

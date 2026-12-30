@@ -370,6 +370,31 @@ static void advance_voice(AudioRenderer *r, ServerVoice *v) {
     }
 }
 
+static void render_frame(AudioRenderer *r, double seconds) {
+    plat_mutex_lock(&r->lock);
+    if (__atomic_load_n(&r->state, __ATOMIC_RELAXED) == 0) {
+        voices_prepare(r);
+        audio_mixer_render(r, seconds);
+        for (int i = 0; i < r->param.voice_count; i++) advance_voice(r, &r->voices[i]);
+        r->elapsed_frames++;
+        uint64_t given = r->stop_released + r->empty_played + r->flushed;
+        if ((rt_trace & RT_TRACE_IPC) && given != r->logged_released && r->elapsed_frames % 1000 == 0) {
+            r->logged_released = given;
+            rt_log("audren: wave buffers given back: %llu by stopped voices, %llu without samples, %llu flushed",
+                   (unsigned long long)r->stop_released, (unsigned long long)r->empty_played,
+                   (unsigned long long)r->flushed);
+        }
+    }
+    plat_mutex_unlock(&r->lock);
+    kern_event_signal(r->event);
+}
+
+int (*audren_clock)(uint64_t period_ns, void (*tick)(void *), void *renderer);
+static void render_tick(void *p) {
+    AudioRenderer *r = p;
+    render_frame(r, (double)r->param.sample_count / r->param.sample_rate);
+}
+
 static void render_thread(void *p) {
     AudioRenderer *r = p;
     plat_thread_priority(PLAT_PRIO_HIGHEST);
@@ -407,22 +432,7 @@ static void render_thread(void *p) {
             next += frame_ns;
         }
         last = kern_now_ns();
-        plat_mutex_lock(&r->lock);
-        if (__atomic_load_n(&r->state, __ATOMIC_RELAXED) == 0) {
-            voices_prepare(r);
-            audio_mixer_render(r, frame);
-            for (int i = 0; i < r->param.voice_count; i++) advance_voice(r, &r->voices[i]);
-            r->elapsed_frames++;
-            uint64_t given = r->stop_released + r->empty_played + r->flushed;
-            if ((rt_trace & RT_TRACE_IPC) && given != r->logged_released && r->elapsed_frames % 1000 == 0) {
-                r->logged_released = given;
-                rt_log("audren: wave buffers given back: %llu by stopped voices, %llu without samples, %llu flushed",
-                       (unsigned long long)r->stop_released, (unsigned long long)r->empty_played,
-                       (unsigned long long)r->flushed);
-            }
-        }
-        plat_mutex_unlock(&r->lock);
-        kern_event_signal(r->event);
+        render_frame(r, frame);
     }
 }
 
@@ -477,7 +487,8 @@ static void renderer_close(void *p) {
     AudioRenderer *r = p;
     plat_xchg32(&r->running, 0);
     int away = kern_core_away();
-    plat_thread_join(r->thread);
+    if (r->thread) plat_thread_join(r->thread);
+    else audren_clock(0, render_tick, r);
     kern_core_back(&away);
     plat_dec32(&g_live);
     audio_mixer_close(r);
@@ -498,8 +509,10 @@ void audren_manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
         AudioRenderer *r = renderer_new(&p);
         r->running = 1;
         audio_mixer_open(r);
-        r->thread = plat_thread_new(render_thread, r, "audren");
-        if (!r->thread) rt_fatal("audren: cannot start the render thread");
+        uint64_t period = (uint64_t)p.sample_count * 1000000000ull / (uint64_t)p.sample_rate;
+        int clocked = audren_clock && audren_clock(period, render_tick, r);
+        if (!clocked) r->thread = plat_thread_new(render_thread, r, "audren");
+        if (!clocked && !r->thread) rt_fatal("audren: cannot start the render thread");
         plat_inc32(&g_live);
         rt_log("audren: renderer open %d Hz x%d, mix buffers %d, voices %d, effects %d, submixes %d, sinks %d, "
                "splitters %d/%d, REV%d, work buffer %#llx+%#llx",

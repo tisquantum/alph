@@ -9,6 +9,7 @@ void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_
 // Player 2, for a game with two on one machine: on takes the second gamepad, or the only one, and player 1 then has the
 // keyboard and mouse. 1 when there is a gamepad for player 2 (or an input script plays them), else nothing changes. With
 // off every gamepad is player 1's again. poll: 0 while player 2's gamepad is disconnected.
+void input_script_step(int64_t step);   // from now on input scripts are timed by this instead of the frames shown
 int input_player_2(int on);
 int input_player_2_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
 int input_player_2_rumble(uint16_t low, uint16_t high, uint32_t ms);

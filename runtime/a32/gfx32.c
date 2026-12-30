@@ -103,10 +103,12 @@ void gfx32_shot(const char *path, uint64_t frame, uint64_t every) { shot_path = 
 static void save_picture(const tex_t *t, const char *path) {
     int f = t->d.format, bgra = f == NVN_FORMAT_BGRA8 || f == NVN_FORMAT_BGRA8_SRGB;
     uint32_t w = t->d.width, h = t->d.height;
+    const int *shown = screen32_shown();                   // online: this player's view
+    if (shown) w = (uint32_t)shown[2], h = (uint32_t)shown[3];
     if (!bgra && f != NVN_FORMAT_RGBA8 && f != NVN_FORMAT_RGBA8_SRGB) rt_fatal("--shot: NVN format %#x", f);
     uint8_t *px = malloc(4ull * w * h);
     if (!px) rt_fatal("--shot: out of memory");
-    NVNcopyRegion r = {0, 0, 0, (int)w, (int)h, 1};
+    NVNcopyRegion r = {shown ? shown[0] : 0, shown ? shown[1] : 0, 0, (int)w, (int)h, 1};
     gfx_backend()->read_texels(t, NULL, &r, px, 4ull * w, 4ull * w * h);
     for (uint64_t i = 0; i < 4ull * w * h; i += 4) {
         if (bgra) { uint8_t b = px[i]; px[i] = px[i + 2]; px[i + 2] = b; }

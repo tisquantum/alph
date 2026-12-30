@@ -386,13 +386,24 @@ static void nothing(Cpu32 *c) { (void)c; }
 static uint64_t presents, first_ns, last_ns, worst_ns;
 uint64_t nvn32_presents(void) { return __atomic_load_n(&presents, __ATOMIC_RELAXED); }
 
+// Lockstep: the frame's length passes in the guest's time, wherever the host's display is.
+static uint64_t asked_interval = 1;                                          // display refreshes per frame, as the game set it
+static void lockstep_frame(void) {
+    static uint64_t shown;
+    uint64_t next = shown + asked_interval * 16666667, now = kern32_now_ns();
+    shown = next > now ? next : now;
+    kern32_sleep_until(shown);
+}
+
 int nvn32_interval = -1;                                                     // --interval N: display refreshes per frame
 static void present_interval(Cpu32 *c) {                                     // (window, int refreshes)
     rt32_log("nvn: the game asks for %u display refreshes per frame%s", c->r[1], nvn32_interval < 0 ? "" : " (overridden)");
+    asked_interval = c->r[1];
     if (nvn32_interval >= 0) c->r[1] = (uint32_t)nvn32_interval;
     to_nvnWindowSetPresentInterval(c);
 }
 static void present_interval_builder(Cpu32 *c) {                             // (builder, int refreshes)
+    asked_interval = c->r[1];
     if (nvn32_interval >= 0) c->r[1] = (uint32_t)nvn32_interval;
     to_nvnWindowBuilderSetPresentInterval(c);
 }
@@ -416,6 +427,12 @@ static void texture_initialize(Cpu32 *c) {                                   // 
     const tex_t *t = host_find(guest, K_texture);
     if (t && (uintptr_t)t->mem >> 32 == 0) glyphs32_texture((uint32_t)(uintptr_t)t->mem, t->d.width, t->d.height, (uint32_t)t->L.size);
 }
+// Lockstep: whether the GPU is done is this machine's affair, so a wait ends with its work done and one answer.
+static void sync_wait(Cpu32 *c) {                                            // (sync, uint64 ns)
+    if (kern32_lockstep) c->r[2] = c->r[3] = ~0u;
+    to_nvnSyncWait(c);
+    if (kern32_lockstep && c->r[0] == NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED) c->r[0] = NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
+}
 static void present(Cpu32 *c) {
     settings32_frame();
     glyphs32_frame();
@@ -423,8 +440,16 @@ static void present(Cpu32 *c) {
     movie32_frame(c);
     test32_frame();
     memcpy(c->r, args, sizeof args);
+    int crop[4];
+    if (screen32_crop(crop)) {
+        Cpu h;
+        h.x[0] = object(args[1], K_window, "nvnWindowSetCrop");
+        for (int i = 0; i < 4; i++) h.x[i + 1] = (uint64_t)crop[i];
+        nvnp_nvnWindowSetCrop(&h);
+    }
     to_nvnQueuePresentTexture(c);
     frame_times(__atomic_add_fetch(&presents, 1, __ATOMIC_RELAXED));
+    if (kern32_lockstep) lockstep_frame();
 }
 
 // The viewport of a movie in the middle of a wider or taller picture: what is around it becomes black first.
@@ -443,6 +468,7 @@ static void viewport(Cpu32 *c) {                                             // 
         to_nvnCommandBufferSetScissor(c);
         memcpy(c->r, r, sizeof r);
     }
+    screen32_viewport((int)c->r[1], (int)c->r[2], (int)c->r[3], (int)arg_stack(c, 0));
     to_nvnCommandBufferSetViewport(c);
 }
 
@@ -457,7 +483,7 @@ static const struct { const char *name; Fn32 fn; } own[] = {
     {"nvnWindowSetPresentInterval", present_interval},
     {"nvnWindowBuilderSetPresentInterval", present_interval_builder}, {"nvnQueuePresentTexture", present}, {"nvnMemoryPoolMapVirtual", map_virtual},
     {"nvnCommandBufferSetViewport", viewport}, {"nvnQueueSubmitCommands", submit}, {"nvnSamplerInitialize", sampler_initialize}, {"nvnTextureInitialize", texture_initialize},
-    {"nvnSamplerFinalize", nothing},
+    {"nvnSamplerFinalize", nothing}, {"nvnSyncWait", sync_wait},
 };
 #undef ADAPTER
 #define ADAPTER(name, ...) {#name, to_##name},

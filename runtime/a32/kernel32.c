@@ -35,7 +35,10 @@ struct Thread {
     int prio, core;               // core: the ideal one
     int held;                     // virtual core held, -1 for none
     int wants_core, started, exited, cancel;
+    int spins;                    // lockstep: gave the core up in a loop that waits for another thread
+    int amid;                     // lockstep: in line for the core because another took it, not after a wait
     int wait, woke;               // W_*, and whether the wait was ended by someone else
+    uint64_t deadline;            // lockstep: when the wait ends by itself, 0 for never
     uint32_t addr, key, tag, result, handles, nhandles;
     PlatCond cv;
     PlatJmp exit_jmp;
@@ -49,7 +52,7 @@ typedef struct { int type, signaled, writable; Thread *thread; uint32_t peer; in
 static PlatMutex G = PLAT_MUTEX_INIT;
 static Object obj[MAX_OBJ];
 static Thread *threads, *core_holder[NCORE];
-static uint64_t next_seq, next_id = 1;
+static uint64_t next_seq = 1ull << 40, next_id = 1;
 static uint8_t tls_used[MAX_TLS];
 static __thread Thread *self;
 static uint64_t svc_count;
@@ -80,16 +83,103 @@ static Thread *thread_of(uint32_t h) {
 }
 
 // ---- virtual cores (all holding G)
-static int better(const Thread *a, const Thread *b) { return a->prio != b->prio ? a->prio < b->prio : a->seq < b->seq; }
+static int better(const Thread *a, const Thread *b) {
+    if (a->spins != b->spins) return b->spins;             // only kern32_lockstep has threads that spin
+    return a->prio != b->prio && !a->spins ? a->prio < b->prio : a->seq < b->seq;
+}
 
-static void core_give(int c) {       // core c is free: the best thread that waits for it gets it
+// Lockstep: what the guest computes depends on its input alone, not on the host's scheduler or clock, so that two
+// machines can run the same game. One guest thread runs at a time, on core 0 whatever cores it asked for (it still reads
+// its ideal core's number). A thread is in line for the core from the moment it is woken, and host work keeps the core.
+// Time is virtual: it stands still while a thread can run, and jumps to the next deadline or timer when none can.
+// Loops that wait for another thread without the kernel's help say so (rt32_spin) and go behind everyone else.
+int kern32_lockstep;
+#define TIMERS 16
+#define TURNS 20000                  // calls by address in a thread's turn
+#define TURN_NS 10000                // how long a turn takes in virtual time
+typedef struct { uint64_t due, period; void (*fn)(void *); void *arg; } Timer;
+static Timer timers[TIMERS];
+static uint64_t virtual_ns = 10000000000ull;
+static uint64_t first_seq = 1ull << 40;                    // a preempted thread goes before those that waited already
+static int spun;                                           // rt32_spin calls since a thread that does not spin ran
+static Thread clock_thread = {.prio = 1000, .held = 0};    // holds the core while a timer's function runs
+static void wake(Thread *t, uint32_t result);
+
+uint64_t kern32_now_ns(void) { return kern32_lockstep ? __atomic_load_n(&virtual_ns, __ATOMIC_RELAXED) : plat_now_ns(); }
+
+static void line_up(Thread *t, uint64_t seq) {
+    t->wants_core = 1;
+    t->seq = seq;
+    if (core_holder[0] && !t->spins && core_holder[0]->prio > t->prio) core_holder[0]->cpu.preempt = 1;
+}
+
+static int time_passes(uint64_t limit) {   // to the next timer or deadline, which happens, if it is not after limit.
+    Timer *timer = NULL;                   // Lets G go around a timer's function
+    Thread *late = NULL;
+    for (Timer *m = timers; m < timers + TIMERS; m++)
+        if (m->fn && (!timer || m->due < timer->due)) timer = m;
+    for (Thread *t = threads; t; t = t->next)
+        if (t->wait != W_NONE && t->deadline && (!late || t->deadline < late->deadline || (t->deadline == late->deadline && t->seq < late->seq)))
+            late = t;
+    if (!timer && !late && limit != UINT64_MAX) return 0;
+    if (!timer && !late) {
+        plat_mutex_unlock(&G);
+        rt32_fatal("lockstep: every thread waits for another");
+    }
+    int timed = timer && (!late || timer->due <= late->deadline);
+    uint64_t to = timed ? timer->due : late->deadline;
+    if (to > limit) return 0;
+    if (to > virtual_ns) __atomic_store_n(&virtual_ns, to, __ATOMIC_RELAXED);
+    if (!timed) { wake(late, R_TIMEOUT); return 1; }
+    timer->due += timer->period;
+    Thread *holder = core_holder[0];
+    if (!holder) core_holder[0] = &clock_thread;
+    void (*fn)(void *) = timer->fn;
+    void *arg = timer->arg;
+    plat_mutex_unlock(&G);
+    fn(arg);
+    plat_mutex_lock(&G);
+    core_holder[0] = holder;
+    return 1;
+}
+
+void kern32_timer(uint64_t period_ns, void (*fn)(void *), void *arg) {
+    plat_mutex_lock(&G);
+    Timer *m = timers;
+    while (m < timers + TIMERS && m->fn) m++;
+    if (m == timers + TIMERS) rt32_fatal("more than %d timers", TIMERS);
+    *m = (Timer){virtual_ns + period_ns, period_ns, fn, arg};
+    plat_mutex_unlock(&G);
+}
+void kern32_timer_stop(void (*fn)(void *), void *arg) {
+    plat_mutex_lock(&G);
+    for (Timer *m = timers; m < timers + TIMERS; m++)
+        if (m->fn == fn && m->arg == arg) m->fn = NULL;
+    plat_mutex_unlock(&G);
+}
+
+static Thread *best_for(int c) {
     Thread *best = NULL;
     for (Thread *t = threads; t; t = t->next)
-        if (t->wants_core && t->mask >> c & 1 && (!best || better(t, best))) best = t;
+        if (t->wants_core && (kern32_lockstep || t->mask >> c & 1) && (!best || better(t, best))) best = t;
+    return best;
+}
+
+static void core_to(Thread *best, int c);
+static void core_give(int c) {       // core c is free: the best thread that waits for it gets it
+    Thread *best = best_for(c);
+    core_holder[c] = NULL;
+    while (!best && kern32_lockstep) time_passes(UINT64_MAX), best = best_for(c);
+    if (best) core_to(best, c);
+}
+
+static void core_to(Thread *best, int c) {
     core_holder[c] = best;
-    if (!best) return;
-    best->wants_core = 0;
+    if (!best->spins) spun = 0;
+    best->spins = 0;
+    best->wants_core = best->amid = 0;
     best->held = c;
+    best->cpu.turns = TURNS;
     plat_cond_signal(&best->cv);
 }
 
@@ -101,35 +191,43 @@ static void core_put(Thread *t) {
     core_give(c);
 }
 
-static void core_take(Thread *t) {
+static void core_take_as(Thread *t, uint64_t seq) {
     if (t->held >= 0) return;
     int pick = -1;
     for (int k = 0; k < NCORE && pick < 0; k++) {
-        int c = (t->core + k) % NCORE;
-        if (t->mask >> c & 1 && !core_holder[c]) pick = c;
+        int c = kern32_lockstep ? 0 : (t->core + k) % NCORE;
+        if ((kern32_lockstep || t->mask >> c & 1) && !core_holder[c]) pick = c;
     }
     if (pick >= 0) {
         core_holder[pick] = t;
         t->held = pick;
         return;
     }
-    t->wants_core = 1;
-    t->seq = next_seq++;
-    Thread *worst = NULL;            // the holder to ask for its core
-    for (int c = 0; c < NCORE; c++)
-        if (t->mask >> c & 1 && core_holder[c]->prio > t->prio && (!worst || core_holder[c]->prio > worst->prio))
-            worst = core_holder[c];
-    if (worst) worst->cpu.preempt = 1;
+    if (kern32_lockstep) line_up(t, seq);
+    else {
+        t->wants_core = 1;
+        t->seq = seq;
+        Thread *worst = NULL;        // the holder to ask for its core
+        for (int c = 0; c < NCORE; c++)
+            if (t->mask >> c & 1 && core_holder[c]->prio > t->prio && (!worst || core_holder[c]->prio > worst->prio))
+                worst = core_holder[c];
+        if (worst) worst->cpu.preempt = 1;
+    }
     while (t->held < 0) plat_cond_wait(&t->cv, &G);
 }
+
+static void core_take(Thread *t) { core_take_as(t, next_seq++); }
 
 // Hands the core over when a waiting thread is better (or, with equal, as good) and takes one again.
 static void core_yield(Thread *t, int equal) {
     t->cpu.preempt = 0;
     for (Thread *o = threads; o; o = o->next)
-        if (o->wants_core && t->held >= 0 && o->mask >> t->held & 1 && o->prio < t->prio + (equal != 0)) {
+        if (o->wants_core && !o->spins && t->held >= 0 && (kern32_lockstep || o->mask >> t->held & 1) && o->prio < t->prio + (equal != 0)) {
+            t->amid = 1;
+            if (kern32_lockstep) line_up(t, --first_seq);  // before the core goes, or time would pass with t ready
             core_put(t);
-            core_take(t);
+            if (kern32_lockstep) while (t->held < 0) plat_cond_wait(&t->cv, &G);
+            else core_take(t);
             return;
         }
 }
@@ -142,15 +240,65 @@ void rt32_preempt(Cpu32 *c) {
     plat_mutex_unlock(&G);
 }
 
+// Lockstep: one pass of a loop that waits for another thread, or a yield. Everyone else goes first; when all the threads
+// that can run are such loops and none gets on, time has to pass.
+static void spin(Thread *t) {
+    int others = 0;
+    for (Thread *o = threads; o; o = o->next) others += o->wants_core;
+    if (++spun > 4 * others + 2) time_passes(UINT64_MAX), spun = 0;
+    t->spins = 1;
+    line_up(t, next_seq++);
+    core_put(t);
+    while (t->held < 0) plat_cond_wait(&t->cv, &G);
+}
+void rt32_spin(Cpu32 *c) {
+    Thread *t = self;
+    if (!t || c != &t->cpu) return;
+    plat_mutex_lock(&G);
+    spin(t);
+    plat_mutex_unlock(&G);
+}
+
+// Lockstep: the end of a turn. A thread may wait for others in a loop that rt32_spin does not know, or for the time, so
+// the turn goes to a thread that the console would run beside this one: of those of another core the one in line the
+// longest, whatever its priority, or a loop that keeps waking better threads would starve the one it waits for. A thread
+// never goes before a better one of its own core that was interrupted in the middle of its work, which the game may rely
+// on; one that has just been woken may as well have been woken a moment later.
+static int held_back(const Thread *o) {
+    for (const Thread *b = threads; b; b = b->next)
+        if (b->wants_core && b->amid && b->core == o->core && b->prio < o->prio) return 1;
+    return 0;
+}
+void rt32_turn(Cpu32 *c) {
+    Thread *t = self, *o, *best = NULL;
+    if (!kern32_lockstep || !t || c != &t->cpu) { c->turns = INT32_MAX; return; }
+    c->turns = TURNS;
+    plat_mutex_lock(&G);
+    __atomic_add_fetch(&virtual_ns, TURN_NS, __ATOMIC_RELAXED);
+    while (time_passes(virtual_ns)) {}
+    for (o = threads; o; o = o->next)
+        if (o->wants_core && o->core != t->core && (!best || o->seq < best->seq) && !held_back(o)) best = o;
+    if (best) {
+        t->amid = 1;
+        t->wants_core = 1;
+        t->seq = next_seq++;
+        t->held = -1;
+        c->preempt = 0;
+        core_to(best, 0);
+        while (t->held < 0) plat_cond_wait(&t->cv, &G);
+    }
+    plat_mutex_unlock(&G);
+}
+
 void kern32_away(void) {             // host work that may block runs without a core, as an IPC request does
-    if (!self) return;
+    if (!self || kern32_lockstep) return;
     plat_mutex_lock(&G);
     core_put(self);
     plat_mutex_unlock(&G);
 }
 
 void kern32_back(void) {
-    if (!self) return;
+    if (!self || kern32_lockstep) return;
     plat_mutex_lock(&G);
     core_take(self);
     plat_mutex_unlock(&G);
@@ -158,6 +306,15 @@ void kern32_back(void) {
 
 // ---- waiting (holding G)
 static uint32_t block(Thread *t, int kind, int64_t ns) {   // ns < 0: for ever
+    if (kern32_lockstep) {
+        t->wait = kind;
+        t->woke = 0;
+        t->seq = next_seq++;
+        t->deadline = ns >= 0 ? virtual_ns + (uint64_t)ns : 0;
+        core_put(t);
+        while (t->held < 0) plat_cond_wait(&t->cv, &G);
+        return t->result;
+    }
     uint64_t end = ns >= 0 ? plat_now_ns() + (uint64_t)ns : 0;
     t->wait = kind;
     t->woke = 0;
@@ -182,7 +339,9 @@ static void wake(Thread *t, uint32_t result) {
     t->woke = 1;
     t->wait = W_NONE;
     t->result = result;
-    plat_cond_signal(&t->cv);
+    t->deadline = 0;
+    if (kern32_lockstep) line_up(t, next_seq++);
+    else plat_cond_signal(&t->cv);
 }
 
 static Thread *best_waiter(int kind, uint32_t a) {
@@ -321,7 +480,8 @@ static Thread *thread_new(uint32_t entry, uint32_t arg, uint32_t sp, int prio, i
 static void thread_run(void *arg) {
     Thread *t = self = arg;
     plat_mutex_lock(&G);
-    core_take(t);
+    if (kern32_lockstep) while (t->held < 0) plat_cond_wait(&t->cv, &G);   // in line since thread_start
+    else core_take(t);
     plat_mutex_unlock(&G);
     rt32_fpscr_write(&t->cpu, 0);
     t->cpu.r[13] = t->sp;
@@ -329,14 +489,16 @@ static void thread_run(void *arg) {
     plat_mutex_lock(&G);
     t->exited = 1;
     tls_used[(t->tlr - TLS_ADDR) / TLS_SIZE] = 0;
+    if (kern32_lockstep) sync_wake();
     core_put(t);
-    sync_wake();
+    if (!kern32_lockstep) sync_wake();
     plat_mutex_unlock(&G);
 }
 
 static uint32_t thread_start(Thread *t) {                   // holding G
     if (t->started) return R_BUSY;
     t->started = 1;
+    if (kern32_lockstep) line_up(t, next_seq++);
     if (!plat_thread_spawn(thread_run, t, "guest", HOST_STACK)) rt32_fatal("cannot start a host thread");
     return 0;
 }
@@ -354,6 +516,16 @@ void kern32_run_main(void (*fn)(Cpu32 *c), uint32_t sp) {
 }
 
 uint32_t kern32_main_handle(void) { return 0x8001; }
+
+void kern32_sleep_until(uint64_t ns) {                       // of kern32_now_ns; lockstep only, on a guest thread
+    plat_mutex_lock(&G);
+    if (ns > virtual_ns) block(self, W_SLEEP, (int64_t)(ns - virtual_ns));
+    plat_mutex_unlock(&G);
+}
+void kern32_start_clock(uint64_t ns) { virtual_ns += ns; }
+uint64_t kern32_read_clock(void) {                         // lockstep: reading it takes time, or a loop could wait for ever
+    return __atomic_add_fetch(&virtual_ns, 500, __ATOMIC_RELAXED);
+}
 
 void kern32_name_thread(uint32_t handle, const char *name) {
     plat_mutex_lock(&G);
@@ -377,6 +549,7 @@ void kern32_report(void) {            // every thread: what it waits for and whe
 // ---- memory
 typedef struct { uint32_t start, end, state, perm; } Region;
 static uint64_t heap_size;
+uint64_t kern32_heap_size(void) { return heap_size; }
 static struct { uint32_t dst, src, size; } maps[256];
 static int nmaps;
 
@@ -471,14 +644,14 @@ static void wait_sync(Thread *t, Cpu32 *c) {   // (r1 handles, r2 count, r0:r3 t
     int64_t ns = ns_of(c->r[0], c->r[3]);
     t->handles = c->r[1];
     t->nhandles = c->r[2];
-    uint64_t end = ns >= 0 ? plat_now_ns() + (uint64_t)ns : 0;
+    uint64_t end = ns >= 0 ? kern32_now_ns() + (uint64_t)ns : 0;
     c->r[1] = 0xFFFFFFFF;
     for (;;) {
         if (t->cancel) { t->cancel = 0; c->r[0] = R_CANCELLED; return; }
         int i = sync_ready(t);
         if (i >= 0) { c->r[0] = 0; c->r[1] = (uint32_t)i; return; }
         if (i == -2) { c->r[0] = R_BAD_HANDLE; return; }
-        uint64_t now = plat_now_ns();
+        uint64_t now = kern32_now_ns();
         if (ns >= 0 && now >= end) { c->r[0] = R_TIMEOUT; return; }
         c->r[0] = block(t, W_SYNC, ns < 0 ? -1 : (int64_t)(end - now));   // looked at again: another may have reset it
     }
@@ -548,6 +721,7 @@ static void svc_locked(Thread *t, Cpu32 *c, uint32_t n) {
         int64_t ns = ns_of(r[0], r[1]);
         r[0] = 0;
         if (ns > 0) block(t, W_SLEEP, ns);
+        else if (kern32_lockstep) spin(t);
         else core_yield(t, 1);
         return;
     }
@@ -576,12 +750,12 @@ static void svc_locked(Thread *t, Cpu32 *c, uint32_t n) {
             if (core >= 0) o->core = core;
             if (core != -3 || mask) o->mask = mask ? mask : 1ull << o->core;
             if (!(o->mask >> o->core & 1)) o->core = __builtin_ctzll(o->mask);
-            if (o == t && t->held >= 0 && !(t->mask >> t->held & 1)) { core_put(t); core_take(t); }
+            if (!kern32_lockstep && o == t && t->held >= 0 && !(t->mask >> t->held & 1)) { core_put(t); core_take(t); }
         }
         r[0] = o ? 0 : R_BAD_HANDLE;
         return;
     }
-    case 0x10: r[0] = (uint32_t)t->held; return;           // GetCurrentProcessorNumber
+    case 0x10: r[0] = (uint32_t)(kern32_lockstep ? t->core : t->held); return;   // GetCurrentProcessorNumber
     case 0x11: case 0x12: case 0x17:                       // SignalEvent, ClearEvent, ResetSignal
         e = handle_get(r[0], O_EVENT);
         if (n == 0x17 && !e && handle_get(r[0], O_THREAD)) { r[0] = R_BUSY; return; }
