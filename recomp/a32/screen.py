@@ -49,6 +49,13 @@ HOOKS = {
     0xe220c0: ('frame32_animate', 0xe1a00004),   # a layout's animations go on by s0
     0xe220e4: ('frame32_layout', 0xe59021c0),    # a layout is ready to draw: r4, laid out with r5 and r8
     0x100b044: ('frame32_effects', 0xe92d4070),  # a group of effects advances by s0 frames
+    0xff09b4: ('frame32_birth_due', 0xeeb40ac1),     # an effect has a particle to add when its count s0 reaches s2
+    0xff0a84: ('frame32_birth', 0xe1a0000b),         # adds it: r9 is the emitter, s18 how far past its time this is
+    0xff0a98: ('frame32_born', 0xe1a00009),          # has added it
+    0xff1bd8: ('frame32_birth_asked', 0xe1a0000a),   # the same for one the game asked for: r4 is the emitter
+    0xff1bf8: ('frame32_born_asked', 0xe59b0218),
+    0x1004f3c: ('frame32_particle_age', 0xed950a03), # draws one unless its age at s2 is past its life: r4 the emitter
+    0x1004fc4: ('frame32_particle_age', 0xed970a03),
     0xa6b764: ('swarm32_follower', 0xe3500000),  # a Pikmin of a squad walks to its place: r5, and its leader r0
     0xc50a10: ('swarm32_leader', 0xe5901a14),    # a leader is under control: kept at r10, the pad r11
     0x91c0ec: ('frame32_water', 0xe92d4ff0, 'may return'),   # the water is simulated by a step

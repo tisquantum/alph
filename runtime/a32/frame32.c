@@ -18,6 +18,7 @@
 #define MAIN 0x02000000u
 static int more;                                    // more frames are shown than the game has steps
 static double length;                               // of a frame, in steps of the game
+static float late;                                  // the last whole step began so much after its time, in steps
 static float f = 1;                                 // the same, for the amounts
 static uint32_t world;                              // of the physics
 static int own;                                     // it was moved at the last whole step
@@ -401,6 +402,24 @@ static void sticks(void) {
 void frame32_effects(Cpu32 *c) {
     c->f32[0] *= f;
 }
+// An effect may keep a particle on show by adding one a step that lives a step. The glow of an idle Pikmin is one the
+// game asks for at each step. A step is seldom a whole number of frames, so a particle is born at the time it was due,
+// which lies between two frames, and not at the frame that adds it. Then the old one ends on the frame that brings the new one, without a gap or both at once.
+// TIE is less than the times of two frames can differ by: what falls due on a frame but for rounding does so.
+#define TIE 0.01f
+void frame32_birth_due(Cpu32 *c) { if (more && fabsf(c->f32[0] - c->f32[2]) < TIE) c->f32[0] = c->f32[2]; }
+static _Thread_local float birth_frame;             // emitter: +0x44 its time, +0x48 the length of its frame
+static void birth(uint32_t emitter, float over) {
+    float *time = at(emitter + 0x44);
+    birth_frame = *time;
+    if (more) *time -= over + TIE / 2;
+}
+void frame32_birth(Cpu32 *c) { birth(c->r[9], c->f32[18]); }
+void frame32_born(Cpu32 *c) { *at(c->r[9] + 0x44) = birth_frame; }
+void frame32_birth_asked(Cpu32 *c) { birth(c->r[4], late); }
+void frame32_born_asked(Cpu32 *c) { *at(c->r[4] + 0x44) = birth_frame; }
+// This way of drawing asks for the age at the end of the frame, the others and the shaders for the one at its start.
+void frame32_particle_age(Cpu32 *c) { if (more) c->f32[2] -= *at(c->r[4] + 0x48); }
 // ---- the throw cursor. The stick moves a place that keeps its way from the captain (+4 of the aim, from the captain
 // at +0); the game lays it on the ground (+0x10), casts a ray at it to what the captain points at, and finds that on
 // the screen (+0xBC of the cursor). The other frames do the same with their captain and camera. What the cursor counts
@@ -498,7 +517,7 @@ int frame32_calc(Cpu32 *c) {
     }
     // a whole step whenever a thirtieth of a second is full: at 144 frames a second after 4 frames or 5
     off = more && due < 1 - 1e-6;
-    if (!off) due -= 1, first = 1;
+    if (!off) due -= 1, first = 1, late = (float)due;
     due += length;
     if (!off && frame32_rate() > 0) input_script_step(steps++);
     again = off && !first;
