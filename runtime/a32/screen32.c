@@ -262,6 +262,15 @@ static void widen(uint32_t *half, uint32_t aspect_bits) {
     a = atanf(tanf(a) * height / 720);
     memcpy(half, &a, 4);
 }
+// The camera of an animated scene (the title, cutscenes) is given by its angle from side to side: the wider the picture,
+// the nearer it comes, and the title's letters leave the picture. Wider than 16:9 it keeps the height it has at 16:9 and
+// shows more at the sides. s20 is the scene's shape divided by the view's, whose corners are at r9 + 4; r0 says that the
+// screen is split, each half with the height of the whole.
+void screen32_scene(Cpu32 *c) {
+    const float *view_at = (const float *)(uintptr_t)(c->r[9] + 4);
+    float shape = (view_at[2] - view_at[0]) / (view_at[3] - view_at[1]), most = c->r[0] ? 8.0f / 9 : 16.0f / 9;
+    if (shape > most * 1.01f) c->f32[20] *= shape / most;
+}
 void screen32_fov_r0(Cpu32 *c) { widen(&c->u32[16], *(uint32_t *)(uintptr_t)(c->r[0] + 0xAC)); }
 void screen32_fov_r4(Cpu32 *c) { widen(&c->u32[16], *(uint32_t *)(uintptr_t)(c->r[4] + 0xAC)); }
 void screen32_fov_new(Cpu32 *c) { widen(&c->u32[18], c->u32[3]); }

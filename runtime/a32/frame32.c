@@ -205,8 +205,83 @@ int frame32_pose(Cpu32 *c) {
     c->r[4] = ld_u32(c->r[13] + 8); c->r[13] += 16;
     return 1;
 }
+// ---- bones a creature's own code sets once its pose is worked out: the ring of the ship that turns, a head that looks at
+// something, as Pikmin do at their leader. A frame between two steps works out the pose alone, so it does to each such
+// bone what the step did: `by` is that change, seen from the bone as the pose has it. Which bones these are shows in what
+// changed while that code ran, whatever code it was. Parts that turn steadily run their own code instead, by the frame's
+// share (frame32_spin).
+enum { BONES = 256, BENT = 16384 };
+typedef struct { float m[4][3]; } Matrix;           // three axes and the place
+static struct { uint32_t bone; Matrix by; } bent[BENT]; static volatile int bends;
+static struct { uint32_t creature, bones; int first, n; } owns[4096]; static volatile int owners;
+static _Thread_local struct { uint32_t creature, bones; int n; float was[BONES][16]; } placed;   // whose own code runs
+static Matrix joined(const Matrix *a, const Matrix *b) {
+    Matrix r;
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 3; j++)
+            r.m[i][j] = a->m[0][j] * b->m[i][0] + a->m[1][j] * b->m[i][1] + a->m[2][j] * b->m[i][2] + (i == 3 ? a->m[3][j] : 0);
+    return r;
+}
+static int inverse(const Matrix *a, Matrix *r) {
+    const float (*m)[3] = a->m; float c[3][3], size = 0;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            int i1 = (i + 1) % 3, i2 = (i + 2) % 3, j1 = (j + 1) % 3, j2 = (j + 2) % 3;
+            c[i][j] = m[i1][j1] * m[i2][j2] - m[i1][j2] * m[i2][j1];
+        }
+    for (int j = 0; j < 3; j++) size += m[0][j] * c[0][j];
+    if (!(fabsf(size) > 1e-12f)) return 0;          // of no size: hidden
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) r->m[i][j] = c[j][i] / size;
+    for (int j = 0; j < 3; j++) r->m[3][j] = -(m[3][0] * r->m[0][j] + m[3][1] * r->m[1][j] + m[3][2] * r->m[2][j]);
+    return 1;
+}
+static Matrix matrix(const float *bone) {
+    Matrix r;
+    for (int i = 0; i < 4; i++) memcpy(r.m[i], bone + 4 * i, 12);
+    return r;
+}
+void frame32_own_end(Cpu32 *c) {                    // r4: the creature
+    if (!placed.creature || placed.creature != c->r[4]) return;
+    placed.creature = 0;
+    const float *now = at(placed.bones); int changed[BONES], n = 0;
+    for (int i = 0; i < placed.n; i++) if (memcmp(now + 16 * i, placed.was[i], 64)) changed[n++] = i;
+    if (!n) return;
+    int o = __atomic_fetch_add(&owners, 1, __ATOMIC_RELAXED), k = __atomic_fetch_add(&bends, n, __ATOMIC_RELAXED);
+    if (o >= 4096) return;
+    owns[o].creature = c->r[4], owns[o].bones = placed.bones, owns[o].first = k, owns[o].n = 0;
+    for (int i = 0; i < n && k + i < BENT; i++) {
+        Matrix pose = matrix(placed.was[changed[i]]), set = matrix(now + 16 * changed[i]), back;
+        if (!inverse(&pose, &back)) continue;
+        int j = k + owns[o].n++;
+        bent[j].bone = (uint32_t)changed[i], bent[j].by = joined(&back, &set);
+    }
+}
+void frame32_spin(Cpu32 *c) { c->f32[0] *= f; }
+static void bend(Cpu32 *c, uint32_t creature) {
+    int o = 0, k = owners < 4096 ? owners : 4096;
+    while (o < k && owns[o].creature != creature) o++;
+    if (o == k) return;
+    uint32_t own = ld_u32(ld_u32(creature) + 0x1b4);
+    if (own == MAIN + 0x63f46c || own == MAIN + 0x348ec4) { rt32_call(c, own, creature, 0, 0, 0); return; }
+    for (int i = owns[o].first; i < owns[o].first + owns[o].n; i++) {
+        float *to = undo32_at(owns[o].bones + 64 * bent[i].bone, 64);
+        Matrix pose = matrix(to), now = joined(&pose, &bent[i].by);
+        for (int a = 0; a < 4; a++) memcpy(to + 4 * a, now.m[a], 12);
+    }
+}
 int frame32_placed(Cpu32 *c) {
-    if (!off) return 0;
+    if (!off) {
+        uint32_t creature = c->r[4], model = more ? ld_u32(creature + 0x374) : 0;
+        if (!model) return 0;
+        rt32_call(c, ld_u32(ld_u32(model) + 0x3c), model, 0, 0, 0);
+        uint32_t skeleton = c->r[0] ? ld_u32(c->r[0] + 0xe8) : 0;
+        if (!skeleton) return 0;
+        int n = ld_u16(skeleton + 0x28);
+        placed.creature = creature, placed.bones = ld_u32(skeleton + 0x10), placed.n = n < BONES ? n : BONES;
+        memcpy(placed.was, at(placed.bones), 64 * (size_t)placed.n);
+        return 0;
+    }
+    bend(c, c->r[4]);
     uint32_t sp = c->r[13] + 0x40;
     for (int i = 0; i < 4; i++) c->r[4 + i] = ld_u32(sp + 4 * i);
     c->r[11] = ld_u32(sp + 16); c->r[13] = sp + 24;
@@ -444,9 +519,30 @@ void frame32_effects(Cpu32 *c) {
 #define TIE 0.01f
 static int fine(void) { return more && (off || !kern32_lockstep); }   // a step in lockstep is the game's own
 void frame32_birth_due(Cpu32 *c) { if (fine() && fabsf(c->f32[0] - c->f32[2]) < TIE) c->f32[0] = c->f32[2]; }
+// A light of an effect may be a particle that lives one step, with a new one each step: the light under the ship is. The
+// game shows each at its birth only, as frames between two steps would not: its size and brightness go on with its age.
+// Such an emitter makes a whole step on every frame, and `ahead` is how far that has put its time before the true one,
+// which its curves go by. Not one that fades out (r3, +0x424) or that is asked for its particles (+0xa of its set).
+static struct { uint32_t emitter, id; float ahead, shown; } fast[1024];
+static int each_step(Cpu32 *c) {
+    uint32_t e = c->r[4], what = ld_u32(e + 0x88);
+    if (ld_u32(what + 0x8b8) != 1 || ld_u32(what + 0x8bc) || ld_u32(what + 0x808) || ld_u8(what + 0x7f0)) return 0;
+    return !c->r[3] && !ld_u8(e + 0x424) && !ld_u8(ld_u32(e + 0x74) + 0xa) && fabsf(c->f32[16] / f - 1) < 0.001f;
+}
+void frame32_emitter_curve(Cpu32 *c) {              // s0: the time of the emitter r4
+    uint32_t e = c->r[4], i = e / 0x5d0 % 1024;     // the size of one
+    if (more && fast[i].emitter == e && fast[i].id == ld_u32(e + 0x14)) c->f32[0] -= fast[i].shown;
+}
 // An emitter's time (+0x44) is that of the end of its last frame (+0x48 its length), and the picture shows the start.
 // After a whole step the next picture is not a step later but by its own length.
 void frame32_emitter(Cpu32 *c) {
+    if (more) {
+        uint32_t e = c->r[4], i = e / 0x5d0 % 1024; int now = each_step(c), mine = fast[i].emitter == e && fast[i].id == ld_u32(e + 0x14);
+        if (now && !mine) fast[i].emitter = e, fast[i].id = ld_u32(e + 0x14), fast[i].ahead = 0, mine = 1;
+        // in lockstep a step is whole, and the frames after it are undone
+        if (mine) fast[i].shown = !kern32_lockstep ? fast[i].ahead : now && off ? 1 - f : 0;
+        if (now) fast[i].ahead += 1 - f, c->f32[16] = 1;
+    }
     if (off && kern32_lockstep) { float *e = at(c->r[4] + 0x44); e[0] += c->f32[16] - e[1]; }
 }
 static _Thread_local float birth_frame;             // emitter: +0x44 its time, +0x48 the length of its frame
@@ -597,7 +693,7 @@ int frame32_calc(Cpu32 *c) {
         own_cameras = 0;
         layouts = 0;
         aimed = 0;
-        drives = walks = places = 0;
+        drives = walks = places = bends = owners = 0;
         if (more) world = 0;
         return 0;
     }

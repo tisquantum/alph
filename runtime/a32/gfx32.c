@@ -97,10 +97,13 @@ void mem_heap_commit(uint64_t a, uint64_t n) { (void)a, (void)n; }
 void mem_heap_lazy_stats(uint64_t *a, uint64_t *b, uint64_t *c, uint64_t *d) { *a = *b = *c = *d = 0; }
 uint64_t mem_heap_uncommitted(void) { return 0; }
 
-// ---- pictures: --shot FILE at frame --frames N, and with --every M one every M frames with its number before the suffix
+// ---- pictures: --shot FILE at frame --frames N, and with --every M one every M frames with its number before the
+// suffix, --from L leaving out those before frame L
 static const char *shot_path;
-static uint64_t shot_frame, shot_every;
-void gfx32_shot(const char *path, uint64_t frame, uint64_t every) { shot_path = path; shot_frame = frame; shot_every = every; }
+static uint64_t shot_frame, shot_every, shot_from;
+void gfx32_shot(const char *path, uint64_t frame, uint64_t every, uint64_t from) {
+    shot_path = path, shot_frame = frame, shot_every = every, shot_from = from;
+}
 
 static void save_picture(const tex_t *t, const char *path) {
     int f = t->d.format, bgra = f == NVN_FORMAT_BGRA8 || f == NVN_FORMAT_BGRA8_SRGB;
@@ -121,7 +124,7 @@ static void save_picture(const tex_t *t, const char *path) {
 }
 
 void rt_frame_presented(const tex_t *t, uint64_t n) {
-    if (shot_path && shot_every && n % shot_every == 0) {
+    if (shot_path && shot_every && n >= shot_from && n % shot_every == 0) {
         const char *dot = strrchr(shot_path, '.');
         int stem = dot ? (int)(dot - shot_path) : (int)strlen(shot_path);
         char path[600];

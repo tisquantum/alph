@@ -2,6 +2,16 @@
 
 What each release brings. The release workflow publishes the part under a version's heading as that release's notes.
 
+## v0.3.1
+
+Fixes for what flickered above 30 frames a second, and for the title screen.
+
+- The light and the ring under the ship no longer flicker.
+- Pikmin keep looking at their leader. Their heads turned back and forth on every other frame.
+- The title screen has its logo and background at the right distance online and on screens wider than 16:9.
+
+Online, both players need the same version. An update compiles the game again.
+
 ## v0.3.0
 
 **Online, each player now has their own frame rate**: 60, 90, 144 or any other, where it was 30 for both. Both players need this version. How much of it is reached depends on the processor: with 144 set, about 90 to 110 were seen.

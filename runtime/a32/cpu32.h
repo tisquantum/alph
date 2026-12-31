@@ -58,6 +58,8 @@ void frame32_physics(Cpu32 *c);
 void swarm32_follower(Cpu32 *c);
 void swarm32_leader(Cpu32 *c);
 void frame32_cameras(Cpu32 *c);
+void frame32_own_end(Cpu32 *c);
+void frame32_spin(Cpu32 *c);
 int frame32_filter(Cpu32 *c);
 int frame32_turn(Cpu32 *c);
 int frame32_chase(Cpu32 *c);
@@ -93,6 +95,7 @@ void frame32_velocity(Cpu32 *c);
 void frame32_simulated(Cpu32 *c);
 void frame32_effects(Cpu32 *c);
 void frame32_emitter(Cpu32 *c);
+void frame32_emitter_curve(Cpu32 *c);
 void frame32_birth_due(Cpu32 *c);
 void frame32_birth(Cpu32 *c);
 void frame32_born(Cpu32 *c);
@@ -106,6 +109,7 @@ void sync32_random(Cpu32 *c);
 void screen32_fov_r0(Cpu32 *c);
 void screen32_fov_r4(Cpu32 *c);
 void screen32_fov_new(Cpu32 *c);
+void screen32_scene(Cpu32 *c);
 void rt32_trap(Cpu32 *c, uint32_t pc, uint32_t word);  // an instruction the lifter does not know, or UDF
 uint64_t rt32_counter(void);                           // CNTPCT, 19.2 MHz
 void rt32_fpscr_write(Cpu32 *c, uint32_t v);

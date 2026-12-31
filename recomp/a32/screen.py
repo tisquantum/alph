@@ -34,6 +34,10 @@ HOOKS = {
     0x966238: ('frame32_marks', 0xe92d48f0, 'may return'),      # a creature tells its life gauge and carry number where it is
     0x96698c: ('frame32_pose', 0xe5d403c8, 'may return'),       # a creature is animated: r4; what follows is its own code
     0x966da4: ('frame32_placed', 0xe5940374, 'may return'),     # a creature's model has its matrix
+    0x966ff4: ('frame32_own_end', 0xe28dd040),   # and its own code after that is through
+    0x63f518: ('frame32_spin', 0xee320a00),      # the ship's ring turns: its speed changes by s0 in a step,
+    0x63f530: ('frame32_spin', 0xee001a02),      # its angle by s0
+    0x3490ec: ('frame32_spin', 0xee300a01),      # another part that turns, by s0 in a step
     0x966888: ('frame32_moves', 0xe5901000),     # a creature's animations go on
     0x966894: ('frame32_moved', 0xe1a00004),     # and have
     0xde44f4: ('frame32_animation', 0xe92d4010, 'may return'),  # an animation goes on by a step: r0
@@ -53,6 +57,7 @@ HOOKS = {
     0xe220e4: ('frame32_layout', 0xe59021c0),    # a layout is ready to draw: r4, laid out with r5 and r8
     0x100b044: ('frame32_effects', 0xe92d4070),  # a group of effects advances by s0 frames
     0xff14a8: ('frame32_emitter', 0xed949a11),       # an emitter of an effect goes on by s16 frames: r4
+    0xff1660: ('frame32_emitter_curve', 0xe1a00007), # a value of it is taken from a curve at its time s0
     0xff09b4: ('frame32_birth_due', 0xeeb40ac1),     # an effect has a particle to add when its count s0 reaches s2
     0xff0a84: ('frame32_birth', 0xe1a0000b),         # adds it: r9 is the emitter, s18 how far past its time this is
     0xff0a98: ('frame32_born', 0xe1a00009),          # has added it
@@ -79,6 +84,7 @@ HOOKS = {
     0x10e6c94: ('screen32_fov_r0', 0xeeb00a48),
     0x10e6d58: ('screen32_fov_r4', 0xeeb00a48),
     0x10e6dd0: ('screen32_fov_new', 0xeeb00a49),
+    0xdbb614: ('screen32_scene', 0xe3500000),    # the camera of an animated scene: s20 is made for its shape
     0xe7a324: ('screen32_movie', 0xe1a00007),    # a movie's picture is drawn: r8 is its sead::LogicalFrameBuffer
 }
 CODE = {}

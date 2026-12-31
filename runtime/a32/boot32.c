@@ -329,7 +329,7 @@ static void main_thread(void *arg) {
 
 int main(int argc, char **argv) {
     const char *dir = "generated/pikmin3", *romfs = NULL, *save = "build/pikmin3/save", *gpu = NULL, *shot = NULL, *course = NULL;
-    uint64_t frames = 0, every = 0;
+    uint64_t frames = 0, every = 0, from = 0;
     int test = 0, bare = 0, shaders = 0;                     // --bare: no host services, so the run ends at the first one the guest asks for
     uint64_t limit = 0;                                      // ms, 0 for none
     PlatThread *warm = NULL;
@@ -349,6 +349,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = strtoull(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--every") && i + 1 < argc) every = strtoull(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--from") && i + 1 < argc) from = strtoull(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) plat_setenv("TOTK_INPUT_SCRIPT", argv[++i]);
         else if (!strcmp(argv[i], "--interval") && i + 1 < argc) nvn32_interval = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--profile") && i + 1 < argc) prof32_start(argv[++i], 15000);
@@ -368,7 +369,7 @@ int main(int argc, char **argv) {
         return shaders == 1 ? vk_pipeline_prepare_shaders() : vk_pipeline_warm_shaders();
     }
     if (!test && !bare && !romfs) {
-        fputs("usage: alph --romfs DIR [--save DIR] [--gpu null] [--frames N [--shot FILE.png [--every M]]]\n"
+        fputs("usage: alph --romfs DIR [--save DIR] [--gpu null] [--frames N [--shot FILE.png [--every M [--from L]]]]\n"
               "            [--input SCRIPT] [--interval N] [--profile FILE] [--seconds N] [--course mapA]\n"
               "            [--progress N] [--trace]\n"
               "            [--host [--port N] | --join ADDRESS | --relay ADDRESS --room NAME [--host]]\n"
@@ -402,7 +403,7 @@ int main(int argc, char **argv) {
         screen32_start(1);
         vk_pipeline_async_enable();
         warm = plat_thread_new(prewarm, NULL, "prewarm");
-        gfx32_shot(shot, frames, every);
+        gfx32_shot(shot, frames, every, from);
         fs32_bind(romfs, save);
     }
     if (warm) plat_thread_join(warm);
