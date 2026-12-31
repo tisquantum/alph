@@ -16,6 +16,7 @@ Usage: build_alph.py [--gen generated/pikmin3] [--out build/pikmin3] [--jobs N] 
                      [--target windows|linux]
 """
 import argparse
+import ctypes
 import hashlib
 import io
 import os
@@ -25,6 +26,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -53,6 +55,8 @@ CFLAGS = ['-O2', '-g0', '-std=gnu11', '-ffp-contract=off', '-fno-strict-aliasing
 
 LINUX = 'x86_64-linux-gnu.2.31'                       # the oldest glibc it runs on: Debian 11, Ubuntu 20.10, SteamOS 3
 LINUX_LIBS = ['-lm', '-lpthread', '-ldl', '-Wl,-rpath,$ORIGIN', '-Wl,-z,noexecstack']
+
+TRIES = 4                                             # of a compiler that stands still
 
 CXX = {'cc': 'c++', '-std=gnu11': '-std=c++20'}        # the C command line turned into the C++ one
 
@@ -122,6 +126,97 @@ def stub(cc, out, soname, headers, pattern):
     return lib
 
 
+def busy(root):
+    """The processor time and the bytes read and written by a process and those it started (Windows)."""
+    from ctypes import wintypes as w
+
+    class Entry(ctypes.Structure):
+        _fields_ = [('size', w.DWORD), ('usage', w.DWORD), ('id', w.DWORD), ('heap', ctypes.c_size_t), ('module', w.DWORD),
+                    ('threads', w.DWORD), ('parent', w.DWORD), ('priority', w.LONG), ('flags', w.DWORD), ('exe', w.WCHAR * 260)]
+    k = ctypes.WinDLL('kernel32')
+    k.CreateToolhelp32Snapshot.restype = k.OpenProcess.restype = w.HANDLE
+    k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    k.CloseHandle.argtypes = [w.HANDLE]
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [w.HANDLE, ctypes.POINTER(Entry)]
+    k.GetProcessTimes.argtypes = [w.HANDLE] + [ctypes.POINTER(ctypes.c_uint64)] * 4
+    k.GetProcessIoCounters.argtypes = [w.HANDLE, ctypes.POINTER(ctypes.c_uint64 * 6)]
+    snapshot, e, parents = k.CreateToolhelp32Snapshot(2, 0), Entry(), {}
+    e.size = ctypes.sizeof(e)
+    more = k.Process32FirstW(snapshot, ctypes.byref(e))
+    while more:
+        parents[e.id] = e.parent
+        more = k.Process32NextW(snapshot, ctypes.byref(e))
+    k.CloseHandle(snapshot)
+    family, grown = {root}, True
+    while grown:
+        new = {i for i, p in parents.items() if p in family and i not in family}
+        family, grown = family | new, bool(new)
+    seen = []
+    for i in sorted(family):
+        h = k.OpenProcess(0x1000, False, i)                 # PROCESS_QUERY_LIMITED_INFORMATION
+        if h:
+            t, io = [ctypes.c_uint64() for _ in range(4)], (ctypes.c_uint64 * 6)()
+            k.GetProcessTimes(h, *map(ctypes.byref, t))
+            k.GetProcessIoCounters(h, ctypes.byref(io))
+            k.CloseHandle(h)
+            seen.append((i, t[2].value, t[3].value, *io))
+    return seen
+
+
+def run_watched(command, env=None):
+    """Runs a compiler: its exit code and what it said. On Windows zig now and then stops for good, all its threads waiting for
+    each other. One that has used no processor time and read and written nothing for a minute is ended and started again."""
+    for attempt in range(TRIES):
+        with tempfile.TemporaryFile() as said:
+            p = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=said, stderr=said, env=env)
+            last, idle = None, 0
+            while idle < 30:
+                try:
+                    p.wait(2)
+                    said.seek(0)
+                    return p.returncode, said.read().decode(errors='replace')
+                except subprocess.TimeoutExpired:
+                    now = busy(p.pid) if os.name == 'nt' else idle
+                    idle, last = idle + 1 if now == last else 0, now
+            subprocess.run(['taskkill', '/f', '/t', '/pid', str(p.pid)], capture_output=True)
+            p.wait()
+        print(f'the compiler stood still and was ended (try {attempt + 1} of {TRIES})', flush=True)
+    return 1, f'The compiler stood still {TRIES} times. A virus scanner may hold it up. Try again.'
+
+
+def windows_libraries(zig):
+    """What a C++ program for Windows is linked with besides its own objects: the C start-up code, libc++ and import libraries,
+    in the order the linker wants them. Zig builds them from its sources in its first link, and that is where it stood still on
+    players' PCs, most of the times on some. So they are made once, into toolchain/winlibs, and a release brings them along."""
+    folder = TOOLCHAIN / 'winlibs'
+    names = folder / 'order.txt'                            # written last
+    if not names.is_file():
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as t:
+            source = Path(t) / 'any.cpp'
+            source.write_text('#include <windows.h>\nint main() { return 0; }\n')
+            code, text = run_watched([*zig, 'c++', '-march=x86_64_v3', '-O2', '-g0', str(source), *LIBS, '-o', str(Path(t) / 'any.exe')],
+                                     {**os.environ, 'ZIG_VERBOSE_LINK': '1', 'ZIG_LOCAL_CACHE_DIR': t})
+            link = next((line for line in text.splitlines() if line.startswith('lld-link ')), '')
+            files = [Path(m) for m in re.findall(r'(\S+[\\/]o[\\/][0-9a-f]{32}[\\/]\S+\.(?:lib|obj))', link) if Path(m).stem != 'any']
+            if code or not any(p.name == 'crt2.obj' for p in files) or not any(p.name == 'kernel32.lib' for p in files):
+                sys.exit(f'the libraries of Windows programs could not be made:\n{text[-3000:]}')
+            for p in files:
+                shutil.copyfile(p, folder / p.name)
+        names.write_text('\n'.join(p.name for p in files) + '\n')
+    return [folder / n for n in names.read_text().split()]
+
+
+def link_windows(zig, out, objects, libraries):
+    """The link as zig itself has it done (ZIG_VERBOSE_LINK=1 shows it), without zig around it."""
+    exe, rsp = out / 'alph.exe', out / 'link.rsp'
+    arguments = ['-lldmingw', '-ERRORLIMIT:0', '-NOLOGO', '-DEBUG', f'-PDB:{out / "alph.pdb"}', '-PDBALTPATH:alph.pdb', '-STACK:16777216',
+                 '-BASE:5368709120', '-BUILD-ID:NO', '-MACHINE:X64', '-BREPRO', f'-OUT:{exe}', f'-IMPLIB:{out / "alph.lib"}',
+                 '-ALTERNATENAME:__image_base__=__ImageBase', *objects, *libraries, *windows_libraries(zig)]
+    rsp.write_text('\n'.join(f'"{a}"' for a in map(str, arguments)), encoding='utf-8')
+    return run_watched([*zig, 'lld-link', f'@{rsp}'])
+
+
 def icon(cc, out):
     """The program's icon as an object of the link."""
     res = out / 'alph.res'
@@ -188,7 +283,7 @@ def main():
         libraries = [stub(cc, args.out, 'libvulkan.so.1', (vulkan_headers() / 'vulkan').glob('*.h'), r'VKAPI_CALL (vk\w+)\('),
                      stub(cc, args.out, 'libSDL3.so.0', (sdl / 'include' / 'SDL3').glob('*.h'), r'SDLCALL (SDL_\w+)\('), *LINUX_LIBS]
     else:
-        libraries = [icon(zig, args.out), vulkan_library(zig, args.out), sdl / 'lib' / 'libSDL3.dll.a', *LIBS]
+        libraries = [icon(zig, args.out), vulkan_library(zig, args.out), sdl / 'lib' / 'libSDL3.dll.a', *(LIBS if args.cc else [])]
     obj = args.out / 'obj'
     obj.mkdir(parents=True, exist_ok=True)
     sources = sorted(args.gen.glob('*.c')) + sorted(RUNTIME.glob('*.c')) + SHARED + SYSTEM[args.target]
@@ -213,10 +308,10 @@ def main():
         key_file.unlink(missing_ok=True)
         warn = ['-Wall'] if src.parent == RUNTIME else ['-w']
         command = [CXX.get(a, a) for a in base] if src.suffix == '.cpp' else base
-        r = subprocess.run([*command, *warn, '-c', str(src), '-o', str(o)], capture_output=True, text=True)
-        if r.returncode == 0:
+        code, text = run_watched([*command, *warn, '-c', str(src), '-o', str(o)])
+        if code == 0:
             key_file.write_text(key)
-        return src, o, r.returncode or -1, r.stderr
+        return src, o, code or -1, text
 
     t0, objects, built, failed = time.time(), [], 0, 0
     with ThreadPoolExecutor(args.jobs) as pool:
@@ -233,11 +328,16 @@ def main():
     if failed:
         sys.exit(1)
     rsp = args.out / 'link.rsp'
-    rsp.write_text('\n'.join(f'"{o.as_posix()}"' for o in objects))
+    rsp.write_text('\n'.join(f'"{o.as_posix()}"' for o in objects), encoding='utf-8')
     exe = args.out / ('alph' if linux else 'alph.exe')
-    r = subprocess.run([*(CXX.get(a, a) for a in cc), '-O2', '-g0', f'@{rsp}', *(['-pie'] if linux else []), *map(str, libraries), '-o', str(exe)], capture_output=True, text=True)
-    if r.returncode:
-        sys.exit(r.stderr[:4000])
+    if args.progress:
+        print('linking', flush=True)
+    if linux or args.cc:
+        code, text = run_watched([*(CXX.get(a, a) for a in cc), '-O2', '-g0', f'@{rsp}', *(['-pie'] if linux else []), *map(str, libraries), '-o', str(exe)])
+    else:
+        code, text = link_windows(zig, args.out, objects, libraries)
+    if code:
+        sys.exit(text[:4000])
     if not linux:
         copy_new(sdl / 'bin' / 'SDL3.dll', args.out / 'SDL3.dll')
     print(f'{exe}: {exe.stat().st_size / 1e6:.0f} MB')

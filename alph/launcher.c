@@ -1,23 +1,27 @@
 // Alph.exe, the program of a release: sets the game up from the player's copy when that is needed, and starts it.
 //
-//   Alph.exe [options of the game]     asks for the copy the first time, builds with a progress window, starts the game
+//   Alph.exe [options of the game]     the first time a window to choose the copy and watch the build; then the game
 //   Alph.exe --prepare --game=FILE     the build alone, without a window, for RecompLauncher (alph/prepare.py)
 //   Alph.exe --play [options]          the start alone (alph/play.py)
 //
 // The work is done by `python -m alph` with the Python in app\python. Its processes are in a job, so ending this program,
-// or Cancel, ends them too. tools/release_alph.py compiles it. The windows are the system's own task dialogs.
+// or Cancel, ends them too. tools/release_alph.py compiles it. Its window looks as the game's start
+// screen does (runtime/a32/draw32.c); files are chosen in Explorer's own dialogs, or dropped on it.
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
 #include <windows.h>
-#include <commctrl.h>
+#include <windowsx.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
+#include "draw32.h"
+
 enum { LONG_PATH = 32768, TAIL = 6, LINE = 1024 };
-enum { PICK_FILE = 100, PICK_FOLDER, TRY_AGAIN, OPEN_LOG };
 #define TITLE L"Alph"
 
 static wchar_t root[LONG_PATH], python[LONG_PATH];
@@ -66,18 +70,239 @@ static int finish(HANDLE process) {
     return (int)code;
 }
 
-// ---- asking for the copy
-static int pick(const wchar_t *title, const COMDLG_FILTERSPEC *types, int count, wchar_t *path) {   // no types: a folder
+// ---- the build: alph/prepare.py, whose lines a thread reads
+static struct {
+    HANDLE process, pipe, reader;
+    CRITICAL_SECTION lock;
+    double share;
+    char text[LINE], tail[TAIL][LINE], wrong[LINE], which[16];   // what runs, the last other lines, and a wrong-input's reason and file
+    int lines, cancelled;
+    ULONGLONG began;
+} work;
+
+static void take(char *s) {
+    EnterCriticalSection(&work.lock);
+    if (!strncmp(s, "progress ", 9)) {
+        char *end;
+        work.share = strtod(s + 9, &end);
+        strcpy(work.text, *end == ' ' ? end + 1 : end);
+    } else if (!strncmp(s, "wrong-input ", 12)) {
+        char *end = strchr(s + 12, ' ');
+        strcpy(work.wrong, end ? end + 1 : s + 12);
+        snprintf(work.which, sizeof work.which, "%.*s", end ? (int)(end - s - 12) : 0, s + 12);
+    } else if (*s) {
+        strcpy(work.tail[work.lines++ % TAIL], s);
+    }
+    LeaveCriticalSection(&work.lock);
+}
+static DWORD WINAPI reader(void *arg) {
+    (void)arg;
+    char buffer[LINE], line[LINE];
+    size_t n = 0;
+    DWORD got;
+    while (ReadFile(work.pipe, buffer, sizeof buffer, &got, NULL) && got)
+        for (DWORD i = 0; i < got; i++) {
+            if (buffer[i] == '\n') line[n] = 0, take(line), n = 0;
+            else if (buffer[i] != '\r' && n < sizeof line - 1) line[n++] = buffer[i];
+        }
+    return 0;
+}
+static int build(const wchar_t *args) {
+    work.share = 0, work.lines = work.cancelled = 0, *work.text = *work.wrong = *work.which = 0;
+    work.began = GetTickCount64();
+    SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, TRUE};
+    HANDLE write;
+    if (!CreatePipe(&work.pipe, &write, &inherit, 0)) return 0;
+    SetHandleInformation(work.pipe, HANDLE_FLAG_INHERIT, 0);
+    work.process = start(L"--prepare", args, write);
+    CloseHandle(write);
+    if (work.process) work.reader = CreateThread(NULL, 0, reader, NULL, 0, NULL);
+    else CloseHandle(work.pipe);
+    return work.process != NULL;
+}
+static int built(void) {                                   // after its end. 1: the game is there
+    int code = finish(work.process);
+    work.process = NULL;
+    WaitForSingleObject(work.reader, 5000);
+    CloseHandle(work.reader);
+    CloseHandle(work.pipe);
+    return !code;
+}
+
+// ---- the window
+enum { CHECK, SETUP, BUILD, STOPPED, FAILED, SORRY };      // pages. SORRY: nothing to try again
+enum { NONE, GAME_FILE, GAME_FOLDER, UPDATE, KEYS, GO, CANCEL, OPEN_LOG, AGAIN, LEAVE };
+static HWND win;
+static int page, done, focus, hover, pressed;              // done: 1 the game is built, -1 the player leaves
+static struct { float x, y, w, h; int id; } spots[8];      // the buttons on show, in the order Tab takes
+static int spot_n;
+static wchar_t game[LONG_PATH], update[LONG_PATH], keys[LONG_PATH], args[4 * LONG_PATH];
+static int whole;                                          // the game's file or folder needs no other
+static const char *title;                                  // of FAILED and SORRY
+static const wchar_t *log_name;
+static ITaskbarList3 *taskbar;
+
+static void data_path(wchar_t *path, const wchar_t *name) {
+    static wchar_t data[LONG_PATH];
+    if (!GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", data, LONG_PATH)) swprintf(data, LONG_PATH, L"%ls\\data", root);
+    swprintf(path, LONG_PATH + 64, L"%ls\\%ls", data, name);
+}
+static int free_space(void) {                              // GB, on the drive the game goes to
+    static wchar_t path[LONG_PATH + 64];
+    ULARGE_INTEGER left;
+    data_path(path, L"");
+    for (;;) {                                             // the folder may not be there yet
+        if (GetDiskFreeSpaceExW(path, &left, NULL, NULL)) return (int)(left.QuadPart >> 30);
+        wchar_t *cut = wcsrchr(path, '\\');
+        if (!cut) return -1;
+        *cut = 0;
+    }
+}
+
+static void button(int id, float x, float y, float w, float h, const char *s, int on, int main) {
+    int lit = hover == id && !pressed;
+    uint32_t color = !on ? PANEL : main ? lit ? GRASS_LIT : GRASS : lit ? CHOSEN : UNDER;
+    if (on && focus == id) draw32_box(x - 2, y - 2, w + 4, h + 4, 10, LEAF);
+    draw32_box(x, y, w, h, 8, color);
+    draw32_words(x + w / 2, y + h / 2 + 6, 17, on ? WHITE : FAINT, 1, s);
+    if (on && spot_n < 8) spots[spot_n].x = x, spots[spot_n].y = y, spots[spot_n].w = w, spots[spot_n].h = h, spots[spot_n++].id = id;
+}
+static void fit(char *s, float size, float wide, int end) {   // cut with dots to that width; end: keep the end, as of a path
+    size_t n = strlen(s);
+    while (n > 8 && draw32_wide(s, size) > wide) {
+        if (end) {
+            size_t cut = 4;                                // never through a character of several bytes
+            while (cut < n && (s[cut] & 0xc0) == 0x80) cut++;
+            memmove(s + 3, s + cut, n - cut + 1), memcpy(s, "...", 3), n -= cut - 3;
+        } else {
+            size_t cut = n - 4;
+            while (cut && (s[cut] & 0xc0) == 0x80) cut--;
+            strcpy(s + cut, "..."), n = cut + 3;
+        }
+    }
+}
+static void row(float y, const char *name, const wchar_t *path, const char *none, const char *id, int on, float wide) {
+    static char s[3 * LONG_PATH];
+    int wrong = *work.wrong && !strcmp(work.which, id);
+    draw32_box(60, y, 840, 74, 10, PANEL);
+    if (wrong) draw32_box(60, y + 8, 4, 58, 2, WARN);
+    draw32_words(84, y + 30, 19, on ? WHITE : FAINT, 0, name);
+    if (wrong) snprintf(s, sizeof s, "%s", work.wrong);
+    else if (*path && on) WideCharToMultiByte(CP_UTF8, 0, path, -1, s, sizeof s, NULL, NULL);
+    else snprintf(s, sizeof s, "%s", none);
+    fit(s, 15, wide, !wrong && *path && on);
+    draw32_words(84, y + 55, 15, wrong ? WARN : *path && on ? LEAF : on ? GREY : FAINT, 0, s);
+}
+static int ready(void) { return *game && (whole || *keys); }
+
+static void draw(void) {
+    char s[LINE + 64];
+    spot_n = 0;
+    if (page == CHECK) {
+        draw32_words(480, 280, 24, GREY, 1, "Alph is getting ready...");
+    } else if (page == SETUP) {
+        int space = free_space();
+        draw32_head("Set up Alph");
+        draw32_words(60, 128, 16, GREY, 0, "Alph builds Pikmin 3 Deluxe for this PC from your own copy: the game with its update 1.1.3. This is done once.");
+        row(148, "The game", game, "A .nup, .nsp, .xci, .nsz or .xcz file, or a folder with exefs and romfs", "game", 1, 565);
+        button(GAME_FILE, 666, 166, 104, 38, "File...", 1, 0);
+        button(GAME_FOLDER, 780, 166, 104, 38, "Folder...", 1, 0);
+        row(230, "Update 1.1.3", update, whole ? "Not needed: your copy has it" : "An .nsp or .nsz file. Leave it out if the game's file holds the update too",
+            "update", !whole, 680);
+        button(UPDATE, 780, 248, 104, 38, "File...", !whole, 0);
+        row(312, "prod.keys", keys, whole ? "Not needed for this copy" : "The keys of your own console, for all files but .nup", "keys", !whole, 680);
+        button(KEYS, 780, 330, 104, 38, "File...", !whole, 0);
+        button(GO, 380, 410, 200, 50, "Build the game", ready(), 1);
+        if (space < 0) snprintf(s, sizeof s, "Needs 18 GB of free space. You can also drop the files here.");
+        else snprintf(s, sizeof s, "Needs 18 GB of free space; this drive has %d GB. You can also drop the files here.", space);
+        draw32_words(60, 508, 15, space >= 0 && space < 18 ? WARN : GREY, 0, s);
+    } else if (page == BUILD) {
+        static const struct { double until; const char *what; } steps[] = {   // prepare.py, SHARES
+            {.30, "Unpack your copy"}, {.42, "Translate the code"}, {.80, "Compile the game"}, {1, "Prepare the shaders"}};
+        EnterCriticalSection(&work.lock);
+        double share = work.share < 0 ? 0 : work.share > 1 ? 1 : work.share;
+        snprintf(s, sizeof s, "%s", *work.text ? work.text : "Checking");
+        LeaveCriticalSection(&work.lock);
+        draw32_head("Building the game");
+        fit(s, 20, 700, 0);
+        draw32_words(60, 158, 20, WHITE, 0, s);
+        snprintf(s, sizeof s, "%d %%", (int)(share * 100));
+        draw32_words(900, 158, 20, WHITE, 2, s);
+        draw32_box(60, 176, 840, 18, 9, PANEL);
+        if (share > 0) draw32_box(60, 176, share * 840 < 18 ? 18 : (float)share * 840, 18, 9, LEAF);
+        for (int i = 0; i < 4; i++) {
+            int over = share >= steps[i].until, now = !over && (!i || share >= steps[i - 1].until);
+            float y = 246 + 34 * (float)i;
+            draw32_box(62, y - 13, 14, 14, 7, over ? LEAF : now ? WHITE : PANEL);
+            draw32_words(92, y, 18, over ? GREY : now ? WHITE : FAINT, 0, steps[i].what);
+        }
+        int minutes = (int)((GetTickCount64() - work.began) / 60000);
+        if (minutes) snprintf(s, sizeof s, "This takes several minutes the first time: %d min so far. Alph goes on by itself when it is done.", minutes);
+        else snprintf(s, sizeof s, "This takes several minutes the first time. Alph goes on by itself when it is done.");
+        draw32_words(60, 400, 16, GREY, 0, s);
+        button(CANCEL, 400, 430, 160, 46, "Cancel", 1, 0);
+    } else if (page == STOPPED) {
+        draw32_head("The build was stopped");
+        draw32_words(60, 150, 18, GREY, 0, "The steps that were finished are kept. Going on starts with the one that was not.");
+        button(AGAIN, 290, 300, 180, 50, "Go on", 1, 1);
+        button(LEAVE, 490, 300, 180, 50, "Close", 1, 0);
+    } else {
+        draw32_head(title);
+        for (int i = work.lines > TAIL ? work.lines - TAIL : 0, y = 146; i < work.lines; i++, y += 28) {
+            snprintf(s, sizeof s, "%s", work.tail[i % TAIL]);
+            fit(s, 16, 840, 0);
+            draw32_words(60, (float)y, 16, GREY, 0, s);
+        }
+        float x = page == FAILED ? 190 : log_name ? 290 : 390;
+        if (page == FAILED) button(AGAIN, x, 380, 180, 50, "Try again", 1, 1), x += 200;
+        if (log_name) button(OPEN_LOG, x, 380, 180, 50, "Open the log", 1, 0), x += 200;
+        button(LEAVE, x, 380, 180, 50, "Close", 1, 0);
+    }
+}
+
+static void go(int to) {
+    page = to, hover = pressed = NONE;
+    focus = to == SETUP ? !*game ? GAME_FILE : ready() ? GO : KEYS : to == BUILD ? CANCEL : to == CHECK ? NONE : to == SORRY ? LEAVE : AGAIN;
+    if (taskbar) ITaskbarList3_SetProgressState(taskbar, win, to == BUILD ? TBPF_NORMAL : TBPF_NOPROGRESS);
+    if (to != BUILD) SetWindowTextW(win, TITLE);
+    InvalidateRect(win, NULL, FALSE);
+}
+static void sorry(int to, const char *what, const char *const *lines, const wchar_t *log) {   // lines NULL: the build's last ones
+    title = what, log_name = log;
+    if (lines)
+        for (work.lines = 0; *lines; lines++) snprintf(work.tail[work.lines++ % TAIL], LINE, "%s", *lines);
+    go(to);
+}
+static void begin(int to) {
+    static const char *const lines[] = {"The Python in Alph's app folder does not start. Unpack the whole zip again, and see whether",
+                                        "a virus scanner has taken a file away.", NULL};
+    if (build(args)) go(to);
+    else sorry(SORRY, "The build does not start", lines, NULL);
+}
+static void ended(void) {                                  // the build's process has
+    if (built()) {
+        done = 1;
+    } else if (work.cancelled) {
+        go(STOPPED);
+    } else if (*work.wrong) {
+        if (!*args) *work.wrong = 0;                       // nothing was chosen yet
+        go(SETUP);
+    } else {
+        sorry(FAILED, "The game could not be built", NULL, L"build.log");
+    }
+}
+
+static int pick(const wchar_t *what, const COMDLG_FILTERSPEC *types, int count, wchar_t *path) {   // no types: a folder
     IFileOpenDialog *d;
     if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_ALL, &IID_IFileOpenDialog, (void **)&d))) return 0;
-    IFileOpenDialog_SetTitle(d, title);
+    IFileOpenDialog_SetTitle(d, what);
     FILEOPENDIALOGOPTIONS options = 0;
     IFileOpenDialog_GetOptions(d, &options);
     IFileOpenDialog_SetOptions(d, options | FOS_FORCEFILESYSTEM | (types ? 0 : FOS_PICKFOLDERS));
     if (types) IFileOpenDialog_SetFileTypes(d, (UINT)count, types);
     IShellItem *item = NULL;
     wchar_t *name = NULL;
-    int ok = SUCCEEDED(IFileOpenDialog_Show(d, NULL)) && SUCCEEDED(IFileOpenDialog_GetResult(d, &item)) &&
+    int ok = SUCCEEDED(IFileOpenDialog_Show(d, win)) && SUCCEEDED(IFileOpenDialog_GetResult(d, &item)) &&
              SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &name)) && wcslen(name) < LONG_PATH;
     if (ok) wcscpy(path, name);
     CoTaskMemFree(name);
@@ -85,183 +310,228 @@ static int pick(const wchar_t *title, const COMDLG_FILTERSPEC *types, int count,
     IFileOpenDialog_Release(d);
     return ok;
 }
-static void add(wchar_t *args, const wchar_t *name, const wchar_t *path) {   // a path has no quotes; a last backslash would escape one
-    size_t n = wcslen(args), l = wcslen(path);
-    swprintf(args + n, 4 * LONG_PATH - n, L" \"%ls%ls%ls\"", name, path, l && path[l - 1] == '\\' ? L"\\" : L"");
+static int ends(const wchar_t *path, const wchar_t *with) {
+    size_t n = wcslen(path), m = wcslen(with);
+    return n >= m && !_wcsicmp(path + n - m, with);
 }
-static int ask(const wchar_t *problem, wchar_t *args) {
-    static const TASKDIALOG_BUTTON buttons[] = {
-        {PICK_FILE, L"Choose a file\n.nup, or .nsp, .xci, .nsz or .xcz with your prod.keys"},
-        {PICK_FOLDER, L"Choose a folder\nwith exefs and romfs, the update included"}};
-    static wchar_t text[2048];
-    swprintf(text, 2048, L"%ls%lsAlph builds Pikmin 3 Deluxe for this PC from your own copy: the game with its update 1.1.3. "
-             L"This is done once. It needs 18 GB of free space.", problem ? problem : L"", problem ? L"\n\n" : L"");
-    TASKDIALOGCONFIG c = {.cbSize = sizeof c, .dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION,
-                          .dwCommonButtons = TDCBF_CANCEL_BUTTON, .pszWindowTitle = TITLE, .pszMainInstruction = L"Choose your copy of the game",
-                          .pszContent = text, .cButtons = 2, .pButtons = buttons,
-                          .pszMainIcon = problem ? TD_WARNING_ICON : NULL};
+static void chose(const char *id) {
+    if (!strcmp(id, "game")) {
+        DWORD a = GetFileAttributesW(game);
+        whole = ends(game, L".nup") || (a != INVALID_FILE_ATTRIBUTES && a & FILE_ATTRIBUTE_DIRECTORY);
+    }
+    if (!strcmp(work.which, id)) *work.wrong = 0;
+    go(SETUP);
+}
+static void dropped(HDROP files) {
     static wchar_t path[LONG_PATH];
-    for (;;) {
-        int button = 0;
-        if (FAILED(TaskDialogIndirect(&c, &button, NULL, NULL)) || (button != PICK_FILE && button != PICK_FOLDER)) return 0;
-        args[0] = 0;
-        if (button == PICK_FOLDER) {
-            if (!pick(L"The folder with exefs and romfs", NULL, 0, path)) continue;
-            add(args, L"--game=", path);
-            return 1;
-        }
-        static const COMDLG_FILTERSPEC game[] = {{L"Switch games", L"*.nup;*.nsp;*.xci;*.nsz;*.xcz"}},
-                                       update[] = {{L"Switch updates", L"*.nsp;*.nsz"}}, keys[] = {{L"Keys", L"*.keys"}};
-        if (!pick(L"The game", game, 1, path)) continue;
-        add(args, L"--game=", path);
-        const wchar_t *dot = wcsrchr(path, '.');
-        if (dot && !_wcsicmp(dot, L".nup")) return 1;
-        int which = 0;
-        TaskDialog(NULL, NULL, TITLE, L"Now the update and your keys",
-                   L"Next choose the file of update 1.1.3, then the prod.keys of your console. If the game's file holds the update "
-                   L"too, cancel the first of the two.", TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON, NULL, &which);
-        if (which != IDOK) continue;
-        if (pick(L"Update 1.1.3", update, 1, path)) add(args, L"--update=", path);
-        if (!pick(L"Your console's prod.keys", keys, 1, path)) continue;
-        add(args, L"--keys=", path);
-        return 1;
+    UINT n = DragQueryFileW(files, 0xffffffff, NULL, 0);
+    for (UINT i = 0; i < n && page == SETUP; i++) {
+        if (!DragQueryFileW(files, i, path, LONG_PATH)) continue;
+        int package = ends(path, L".nsp") || ends(path, L".nsz");
+        if (ends(path, L".keys")) wcscpy(keys, path), chose("keys");
+        else if (package && *game && !whole) wcscpy(update, path), chose("update");
+        else wcscpy(game, path), chose("game");
+    }
+    DragFinish(files);
+}
+static void add(const wchar_t *name, const wchar_t *path) {   // a path has no quotes; a last backslash would escape one
+    size_t n = wcslen(args), l = wcslen(path);
+    if (l) swprintf(args + n, 4 * LONG_PATH - n, L" \"%ls%ls%ls\"", name, path, path[l - 1] == '\\' ? L"\\" : L"");
+}
+static void act(int id) {
+    static const COMDLG_FILTERSPEC games[] = {{L"Switch games", L"*.nup;*.nsp;*.xci;*.nsz;*.xcz"}},
+                                   updates[] = {{L"Switch updates", L"*.nsp;*.nsz"}}, key[] = {{L"Keys", L"*.keys"}, {L"All files", L"*.*"}};
+    static wchar_t path[LONG_PATH + 64], name[64];
+    if (id == GAME_FILE && pick(L"Choose the game", games, 1, game)) chose("game");
+    if (id == GAME_FOLDER && pick(L"Choose the folder with exefs and romfs", NULL, 0, game)) chose("game");
+    if (id == UPDATE && pick(L"Choose update 1.1.3", updates, 1, update)) chose("update");
+    if (id == KEYS && pick(L"Choose your console's prod.keys", key, 2, keys)) chose("keys");
+    if (id == GO && ready()) {
+        *args = 0;
+        add(L"--game=", game);
+        if (!whole) add(L"--update=", update), add(L"--keys=", keys);
+        begin(BUILD);
+    }
+    if (id == CANCEL && work.process) work.cancelled = 1, TerminateJobObject(job, 1);
+    if (id == AGAIN) begin(BUILD);
+    if (id == LEAVE) done = -1;
+    if (id == OPEN_LOG) {
+        swprintf(name, 64, L"logs\\%ls", log_name);
+        data_path(path, name);
+        ShellExecuteW(win, L"open", path, NULL, NULL, SW_SHOWNORMAL);
     }
 }
 
-// ---- the build with a progress window
-typedef struct {
-    HANDLE process, pipe, reader;
-    CRITICAL_SECTION lock;
-    double share;
-    wchar_t text[LINE], tail[TAIL][LINE], wrong[LINE];     // what runs, the last other lines, and the reason of a wrong-input
-    int lines, game_missing, cancelled;
-} Work;
-
-static void take(Work *w, char *s) {                       // a line of alph/prepare.py
-    wchar_t line[LINE];
-    if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, line, LINE)) return;
-    EnterCriticalSection(&w->lock);
-    wchar_t *end;
-    if (!wcsncmp(line, L"progress ", 9)) {
-        w->share = wcstod(line + 9, &end);
-        wcscpy(w->text, *end == ' ' ? end + 1 : end);
-    } else if (!wcsncmp(line, L"wrong-input ", 12)) {
-        end = wcschr(line + 12, ' ');
-        wcscpy(w->wrong, end ? end + 1 : line + 12);
-    } else if (*line) {
-        wcscpy(w->tail[w->lines++ % TAIL], line);
-    }
-    LeaveCriticalSection(&w->lock);
+static int spot_at(LPARAM where) {
+    float x, y;
+    draw32_point((float)GET_X_LPARAM(where), (float)GET_Y_LPARAM(where), &x, &y);
+    for (int i = 0; i < spot_n; i++)
+        if (x >= spots[i].x && y >= spots[i].y && x < spots[i].x + spots[i].w && y < spots[i].y + spots[i].h) return spots[i].id;
+    return NONE;
 }
-static DWORD WINAPI reader(void *arg) {
-    Work *w = arg;
-    char buffer[LINE], line[LINE];
-    size_t n = 0;
-    DWORD got;
-    while (ReadFile(w->pipe, buffer, sizeof buffer, &got, NULL) && got)
-        for (DWORD i = 0; i < got; i++) {
-            if (buffer[i] == '\n') line[n] = 0, take(w, line), n = 0;
-            else if (buffer[i] != '\r' && n < sizeof line - 1) line[n++] = buffer[i];
+static void move_focus(int by) {
+    int at = by > 0 ? -1 : 0;
+    for (int i = 0; i < spot_n; i++)
+        if (spots[i].id == focus) at = i;
+    if (spot_n) focus = spots[(at + by + spot_n) % spot_n].id;
+    InvalidateRect(win, NULL, FALSE);
+}
+static void paint(HWND h) {
+    static uint32_t *pixels;
+    static int pw, ph;
+    PAINTSTRUCT p;
+    RECT r;
+    HDC dc = BeginPaint(h, &p);
+    GetClientRect(h, &r);
+    if (r.right > 0 && r.bottom > 0) {
+        if (r.right != pw || r.bottom != ph) free(pixels), pixels = malloc((size_t)r.right * (size_t)r.bottom * 4), pw = r.right, ph = r.bottom;
+        if (pixels) {
+            draw32_to(pixels, pw, ph, pw * 4);
+            draw();
+            BITMAPINFO b = {.bmiHeader = {.biSize = sizeof b.bmiHeader, .biWidth = pw, .biHeight = -ph, .biPlanes = 1, .biBitCount = 32}};
+            SetDIBitsToDevice(dc, 0, 0, (DWORD)pw, (DWORD)ph, 0, 0, 0, (UINT)ph, pixels, &b, DIB_RGB_COLORS);
+        } else {
+            pw = 0;
         }
-    return 0;
-}
-static HRESULT CALLBACK shown(HWND h, UINT what, WPARAM a, LPARAM b, LONG_PTR data) {
-    (void)b;
-    Work *w = (Work *)data;
-    if (what == TDN_DIALOG_CONSTRUCTED) SendMessageW(h, TDM_SET_PROGRESS_BAR_RANGE, 0, MAKELPARAM(0, 1000));
-    if (what == TDN_BUTTON_CLICKED && a == IDCANCEL && WaitForSingleObject(w->process, 0) == WAIT_TIMEOUT) {
-        w->cancelled = 1;
-        TerminateJobObject(job, 1);
     }
-    if (what == TDN_TIMER) {
-        static wchar_t text[LINE + 64];
-        EnterCriticalSection(&w->lock);
-        swprintf(text, LINE + 64, L"%ls (%d %%)", w->text, (int)(w->share * 100));
-        SendMessageW(h, TDM_SET_PROGRESS_BAR_POS, (WPARAM)(w->share * 1000), 0);
-        LeaveCriticalSection(&w->lock);
-        SendMessageW(h, TDM_SET_ELEMENT_TEXT, TDE_CONTENT, (LPARAM)text);
-        if (WaitForSingleObject(w->process, 0) == WAIT_OBJECT_0) SendMessageW(h, TDM_CLICK_BUTTON, IDCANCEL, 0);
+    EndPaint(h, &p);
+}
+static LRESULT CALLBACK proc(HWND h, UINT what, WPARAM a, LPARAM b) {
+    switch (what) {
+    case WM_PAINT: paint(h); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_SIZE: InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_CLOSE: done = -1; return 0;
+    case WM_DROPFILES: dropped((HDROP)a); return 0;
+    case WM_DPICHANGED: {
+        const RECT *r = (const RECT *)b;
+        SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
     }
-    return S_OK;
-}
-static int build(const wchar_t *args, Work *w) {           // 1: the game is there
-    *w = (Work){0};
-    InitializeCriticalSection(&w->lock);
-    SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, TRUE};
-    HANDLE write;
-    if (!CreatePipe(&w->pipe, &write, &inherit, 0)) return 0;
-    SetHandleInformation(w->pipe, HANDLE_FLAG_INHERIT, 0);
-    w->process = start(L"--prepare", args, write);
-    CloseHandle(write);
-    if (!w->process) return 0;
-    w->reader = CreateThread(NULL, 0, reader, w, 0, NULL);
-    if (WaitForSingleObject(w->process, 3000) == WAIT_TIMEOUT) {   // only a check is over by now
-        TASKDIALOGCONFIG c = {.cbSize = sizeof c, .dwFlags = TDF_SHOW_PROGRESS_BAR | TDF_CALLBACK_TIMER | TDF_ALLOW_DIALOG_CANCELLATION | TDF_CAN_BE_MINIMIZED,
-                              .dwCommonButtons = TDCBF_CANCEL_BUTTON, .pszWindowTitle = TITLE, .pszMainInstruction = L"Building the game",
-                              .pszContent = L" ", .pszFooter = L"This takes several minutes the first time. The game starts when it is done.",
-                              .pfCallback = shown, .lpCallbackData = (LONG_PTR)w};
-        int button;
-        TaskDialogIndirect(&c, &button, NULL, NULL);
+    case WM_GETMINMAXINFO: ((MINMAXINFO *)b)->ptMinTrackSize = (POINT){W * 2 / 3, H * 2 / 3}; return 0;
+    case WM_MOUSEMOVE: {
+        int now = spot_at(b);
+        TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
+        TrackMouseEvent(&t);
+        if (now != hover) hover = now, InvalidateRect(h, NULL, FALSE);
+        return 0;
     }
-    int code = finish(w->process);
-    WaitForSingleObject(w->reader, 5000);
-    CloseHandle(w->reader);
-    CloseHandle(w->pipe);
-    return !code;
+    case WM_MOUSELEAVE: hover = NONE, InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(b) != HTCLIENT) break;
+        SetCursor(LoadCursorW(NULL, (LPCWSTR)(hover ? IDC_HAND : IDC_ARROW)));
+        return TRUE;
+    case WM_LBUTTONDOWN: hover = pressed = spot_at(b), SetCapture(h), InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_LBUTTONUP: {
+        int was = pressed;
+        ReleaseCapture();
+        pressed = NONE, InvalidateRect(h, NULL, FALSE);
+        if (was && was == spot_at(b)) act(was);
+        return 0;
+    }
+    case WM_KEYDOWN:
+        if (a == VK_TAB) move_focus(GetKeyState(VK_SHIFT) < 0 ? -1 : 1);
+        if (a == VK_DOWN || a == VK_RIGHT) move_focus(1);
+        if (a == VK_UP || a == VK_LEFT) move_focus(-1);
+        if ((a == VK_RETURN || a == VK_SPACE) && !(b & 1 << 30))
+            for (int i = 0; i < spot_n; i++)
+                if (spots[i].id == focus) { act(focus); break; }
+        return 0;
+    }
+    return DefWindowProcW(h, what, a, b);
 }
-static void open_log(const wchar_t *name) {
-    static wchar_t data[LONG_PATH], path[LONG_PATH + 64];
-    if (!GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", data, LONG_PATH)) swprintf(data, LONG_PATH, L"%ls\\data", root);
-    swprintf(path, LONG_PATH + 64, L"%ls\\logs\\%ls", data, name);
-    ShellExecuteW(NULL, L"open", path, NULL, NULL, SW_SHOWNORMAL);
+static void open_window(HINSTANCE self) {
+    if (win) return;
+    WNDCLASSEXW c = {.cbSize = sizeof c, .lpfnWndProc = proc, .hInstance = self, .hIcon = LoadIconW(self, MAKEINTRESOURCEW(1)),
+                     .hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW), .lpszClassName = L"AlphSetup"};
+    RegisterClassExW(&c);
+    int dpi = (int)GetDpiForSystem();
+    RECT r = {0, 0, MulDiv(W, dpi, 96), MulDiv(H, dpi, 96)}, screen;
+    AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, (UINT)dpi);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &screen, 0);
+    int w = r.right - r.left, h = r.bottom - r.top;
+    win = CreateWindowExW(WS_EX_ACCEPTFILES, c.lpszClassName, TITLE, WS_OVERLAPPEDWINDOW, screen.left + (screen.right - screen.left - w) / 2,
+                          screen.top + (screen.bottom - screen.top - h) / 2, w, h, NULL, NULL, self, NULL);
+    BOOL dark = TRUE;
+    DwmSetWindowAttribute(win, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+    if (!taskbar && FAILED(CoCreateInstance(&CLSID_TaskbarList, NULL, CLSCTX_ALL, &IID_ITaskbarList3, (void **)&taskbar))) taskbar = NULL;
+    ShowWindow(win, SW_SHOWNORMAL);
+    SetForegroundWindow(win);
 }
-static int failed(const wchar_t *what, const wchar_t *text, const wchar_t *log, int again) {   // 1: try again
-    const TASKDIALOG_BUTTON buttons[] = {{OPEN_LOG, L"Open the log"}, {TRY_AGAIN, L"Try again"}};
-    TASKDIALOGCONFIG c = {.cbSize = sizeof c, .dwFlags = TDF_ALLOW_DIALOG_CANCELLATION, .dwCommonButtons = TDCBF_CLOSE_BUTTON,
-                          .pszWindowTitle = TITLE, .pszMainIcon = TD_ERROR_ICON, .pszMainInstruction = what, .pszContent = text,
-                          .cButtons = again ? 2 : 1, .pButtons = buttons};
-    int button = 0;
-    TaskDialogIndirect(&c, &button, NULL, NULL);
-    if (button == OPEN_LOG) open_log(log);
-    return button == TRY_AGAIN;
+static int run(void) {                                     // until the game is built (1) or the player leaves (-1)
+    MSG m;
+    int said = -1;
+    ULONGLONG drawn = 0;
+    for (done = 0; !done;) {
+        DWORD n = work.process ? 1 : 0;
+        MsgWaitForMultipleObjects(n, &work.process, FALSE, n ? 100 : INFINITE, QS_ALLINPUT);
+        if (n && WaitForSingleObject(work.process, 0) == WAIT_OBJECT_0) ended();   // asked for by itself: messages can hide it
+        while (!done && PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) TranslateMessage(&m), DispatchMessageW(&m);
+        if (page == CHECK && work.share > .011) go(BUILD);
+        if (page != BUILD || done || GetTickCount64() - drawn < 100) continue;
+        drawn = GetTickCount64();
+        int now = (int)(work.share * 100);
+        if (now != said) {
+            wchar_t s[64];
+            swprintf(s, 64, L"%d %% - " TITLE, now);
+            SetWindowTextW(win, s);
+            said = now;
+        }
+        if (taskbar) ITaskbarList3_SetProgressValue(taskbar, win, (ULONGLONG)now, 100);
+        InvalidateRect(win, NULL, FALSE);
+    }
+    return done;
 }
 
 int WINAPI wWinMain(HINSTANCE self, HINSTANCE before, wchar_t *unused, int show) {
-    (void)self, (void)before, (void)unused, (void)show;
-    static wchar_t args[4 * LONG_PATH], text[TAIL * LINE + 64];
+    (void)before, (void)unused, (void)show;
+    static wchar_t mark[LONG_PATH + 64];
     DWORD n = GetModuleFileNameW(NULL, root, LONG_PATH);
     while (n && root[n - 1] != '\\') n--;
     if (n) root[n - 1] = 0;
     swprintf(python, LONG_PATH, L"%ls\\app\\python\\python.exe", root);
+    InitializeCriticalSection(&work.lock);
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    const wchar_t *given = after_name(GetCommandLineW()), *rest;
     if (GetFileAttributesW(python) == INVALID_FILE_ATTRIBUTES) {
-        MessageBoxW(NULL, L"The app folder next to Alph.exe is missing. Unpack the whole zip into a folder and start Alph.exe there.",
-                    TITLE, MB_ICONERROR);
+        static const char *const lines[] = {"The app folder next to Alph.exe is missing.", "Unpack the whole zip into a folder and start Alph.exe there.", NULL};
+        if (flag(given, L"--prepare") || flag(given, L"--play")) return 1;
+        open_window(self);
+        sorry(SORRY, "Alph is not complete", lines, NULL);
+        run();
         return 1;
     }
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
     job = CreateJobObjectW(NULL, NULL);
     SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
-
-    const wchar_t *given = after_name(GetCommandLineW()), *rest;
     if ((rest = flag(given, L"--prepare"))) return finish(start(L"--prepare", rest, NULL));
     if ((rest = flag(given, L"--play"))) return finish(start(L"--play", rest, NULL));
 
-    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    static Work w;
-    while (!build(args, &w)) {
-        if (w.cancelled) return 1;
-        if (*w.wrong) {                                     // also when nothing was chosen yet: then without a warning
-            if (!ask(*args ? w.wrong : NULL, args)) return 1;
-            continue;
-        }
-        *text = 0;
-        for (int i = w.lines > TAIL ? w.lines - TAIL : 0; i < w.lines; i++) wcscat(wcscat(text, w.tail[i % TAIL]), L"\n");
-        if (!failed(L"The game could not be built", text, L"build.log", 1)) return 1;
+    data_path(mark, L"alph\\build.json");                  // once the game is built, a start shows this window only if there is something to do
+    int first = GetFileAttributesW(mark) == INVALID_FILE_ATTRIBUTES, ok = 0;
+    if (first) {
+        open_window(self);
+        begin(CHECK);
+    } else if (build(args) && WaitForSingleObject(work.process, 3000) == WAIT_TIMEOUT) {
+        open_window(self);
+        go(CHECK);
+    } else if (!(ok = work.process && built())) {
+        open_window(self);
+        if (*work.wrong) *work.wrong = 0, go(SETUP);
+        else sorry(FAILED, "The game could not be built", NULL, L"build.log");
     }
+    if (!ok && run() < 0) return 1;                        // the job ends a build that still runs
+    AllowSetForegroundWindow(ASFW_ANY);
+    HANDLE play = start(L"--play", given, NULL);
+    if (win) DestroyWindow(win), win = NULL;
     ULONGLONG began = GetTickCount64();
-    int code = finish(start(L"--play", given, NULL));
-    if (code && GetTickCount64() - began < 60000)
-        failed(L"The game stopped", L"It ended with an error soon after its start. The log says why. It needs a graphics card with "
-               L"Vulkan 1.3 and a current driver.", L"alph.log", 0);
+    int code = finish(play);
+    if (code && GetTickCount64() - began < 60000) {
+        static const char *const lines[] = {"It ended with an error soon after its start. The log says why.",
+                                            "It needs a graphics card with Vulkan 1.3 and a current driver.", NULL};
+        open_window(self);
+        sorry(SORRY, "The game stopped", lines, L"alph.log");
+        run();
+    }
     return code;
 }

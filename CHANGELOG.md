@@ -2,6 +2,14 @@
 
 What each release brings. The release workflow publishes the part under a version's heading as that release's notes.
 
+## v0.4.1
+
+**The first build no longer stops at 78 %.** On some PCs the compiler stood still for good while it prepared its own libraries. The release now brings those libraries along, and a compiler that stands still is ended and started again.
+
+**Setup is one window.** Choose the game, the update and your keys there, in Explorer's own dialogs or by dropping the files on the window. What is wrong with a file is said next to it, and the same window shows how far the build is and which step runs.
+
+If v0.4.0 is stuck: press Cancel, unpack this version over it and start `Alph.exe`. What was already done is kept.
+
 ## v0.4.0
 
 **Online co-op without addresses, ports or a command line.** Alph now starts with a screen, for keyboard, mouse and controller:

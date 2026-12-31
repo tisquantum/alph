@@ -11,7 +11,7 @@ It then builds the game, which takes several minutes, and starts it. From then o
 Your save, the settings (data\alph\alph.ini), pictures and logs are in the folder "data". To update, unpack a newer
 version over this one: "data" stays, and the first start builds what has changed.
 
-Online co-op:  Alph.exe --host   and on the other PC   Alph.exe --join ADDRESS
+Online co-op: choose "Host for a friend" and give your friend the code, or "Find a game".
 
 On Linux the program is the AppImage, and "data" is ~/.local/share/alph.
 

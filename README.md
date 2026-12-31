@@ -13,7 +13,7 @@
 
 1. Download `Alph-v…-Windows-x64.zip` from [Releases](../../releases/latest) and unpack it into a folder.
 2. Start `Alph.exe`. If SmartScreen warns about an unknown program, choose *More info*, then *Run anyway*.
-3. Choose your copy of the game. Alph builds the game, which takes several minutes once, and starts it.
+3. Choose your copy of the game in Alph's window, or drop the files on it, and press *Build the game*. That takes several minutes once; the window shows how far it is, and the game starts when it is done.
 
 **On Linux** download `Alph-v…-Linux-x64.AppImage` instead, make it executable (`chmod +x`) and start it. The Linux version is new and was hardly played yet: it was seen to start and draw correctly, on one test system. [Tell us](../../issues/new/choose) how it does on yours.
 

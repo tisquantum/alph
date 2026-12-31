@@ -8,7 +8,7 @@ the game and builds the game on their PC with the tools that come along:
     app/python/      python.org's embeddable Python and the packages of tools/requirements-alph.txt, a C compiler (ziglang) among them
     app/alph/        the build and the start (prepare.py, play.py)
     app/recomp, app/tools, app/runtime     the translator, its tools and the runtime, as in the repository
-    app/toolchain/   headers and libraries of SDL 3, Vulkan and VMA
+    app/toolchain/   headers and libraries of SDL 3, Vulkan and VMA, and what zig links Windows programs with
     app/bin/         hactool.exe and the shader translator, built here
 
     .venv\\Scripts\\python tools\\release_alph.py [--no-zip]
@@ -110,6 +110,9 @@ def toolchain(app):
         target = kit / sdl.relative_to(ROOT / 'toolchain') / part
         target.parent.mkdir(parents=True, exist_ok=True)
         (shutil.copytree if (sdl / part).is_dir() else shutil.copyfile)(sdl / part, target)
+    if not LINUX:
+        build_alph.windows_libraries(ZIG)
+        shutil.copytree(ROOT / 'toolchain' / 'winlibs', kit / 'winlibs')
     (kit / 'vma').mkdir()
     shutil.copyfile(build_alph.vma() / 'vk_mem_alloc.h', kit / 'vma' / 'vk_mem_alloc.h')
     return sdl
@@ -165,8 +168,10 @@ def launcher(out):
     work = ROOT / 'build' / 'release'
     res = work / 'launcher.res'
     subprocess.run([*ZIG, 'rc', '--', str(ROOT / 'alph' / 'launcher.rc'), str(res)], check=True)
-    subprocess.run([*ZIG, 'cc', '-O2', '-s', '-municode', '-target', 'x86_64-windows-gnu', '-Wl,--subsystem,windows',
-                    str(ROOT / 'alph' / 'launcher.c'), str(res), '-lcomctl32', '-lole32', '-luuid', '-lshell32', '-luser32',
+    a32 = ROOT / 'runtime' / 'a32'
+    subprocess.run([*ZIG, 'cc', '-O2', '-s', '-std=gnu23', '-municode', '-target', 'x86_64-windows-gnu', '-Wl,--subsystem,windows',
+                    '-I', str(a32), '-I', str(a32.parent), str(ROOT / 'alph' / 'launcher.c'), str(a32 / 'draw32.c'), str(a32 / 'text32.c'),
+                    str(res), '-lole32', '-luuid', '-lshell32', '-luser32', '-lgdi32', '-ldwmapi',
                     '-o', str(out / 'Alph.exe')], check=True)
 
 

@@ -1,4 +1,4 @@
-// See text32.h. ASCII only: names of keys, the notices of online play and the start screen.
+// See text32.h. The font has Latin, Greek and Cyrillic letters; others, as in a file's name, show as boxes.
 #include <math.h>
 #include <stdlib.h>
 
@@ -8,39 +8,39 @@
 #define STBTT_STATIC
 #include "third_party/imgui/imstb_truetype.h"
 
-#include "platform/platform.h"
 #include "text32.h"
 
 static const unsigned char roboto[] = {
 #embed "../ui/fonts/Roboto-Medium.ttf"
 };
 static stbtt_fontinfo font;
-static void open_font(void *arg) {
-    (void)arg;
-    stbtt_InitFont(&font, roboto, 0);
+__attribute__((constructor)) static void open_font(void) { stbtt_InitFont(&font, roboto, 0); }
+static float scale_for(float size) { return stbtt_ScaleForMappingEmToPixels(&font, size); }
+static int next(const char **t) {                          // a character of UTF-8, 0 at the end
+    const unsigned char *s = (const unsigned char *)*t;
+    int more = *s >= 0xf0 ? 3 : *s >= 0xe0 ? 2 : *s >= 0xc0 ? 1 : 0, c = more ? *s & (0x3f >> more) : *s;
+    if (!*s) return 0;
+    for (s++; more && (*s & 0xc0) == 0x80; more--) c = c << 6 | (*s++ & 0x3f);
+    *t = (const char *)s;
+    return c;
 }
-static float scale_for(float size) {
-    static PlatOnce once = PLAT_ONCE_INIT;
-    plat_once(&once, open_font, NULL);
-    return stbtt_ScaleForMappingEmToPixels(&font, size);
-}
-static float step(const char *t, float scale) {            // from this character to the next
-    int advance, bearing;
-    stbtt_GetCodepointHMetrics(&font, (unsigned char)*t, &advance, &bearing);
-    return scale * (float)(advance + (t[1] ? stbtt_GetCodepointKernAdvance(&font, (unsigned char)*t, (unsigned char)t[1]) : 0));
+static float step(int c, const char *rest, float scale) {  // from this character to the next
+    int advance, bearing, after = next(&rest);
+    stbtt_GetCodepointHMetrics(&font, c, &advance, &bearing);
+    return scale * (float)(advance + (after ? stbtt_GetCodepointKernAdvance(&font, c, after) : 0));
 }
 
 float text32_width(const char *t, float size) {
     float scale = scale_for(size), x = 0;
-    for (; *t; t++) x += step(t, scale);
+    for (int c; (c = next(&t));) x += step(c, t, scale);
     return x;
 }
 
 void text32_draw(uint8_t *cover, int w, int h, const char *t, float x, float baseline, float size) {
     float scale = scale_for(size);
-    for (; *t; x += step(t, scale), t++) {
+    for (int c; (c = next(&t)); x += step(c, t, scale)) {
         int gw, gh, left, top;
-        unsigned char *g = stbtt_GetCodepointBitmapSubpixel(&font, scale, scale, x - floorf(x), 0, (unsigned char)*t, &gw, &gh, &left, &top);
+        unsigned char *g = stbtt_GetCodepointBitmapSubpixel(&font, scale, scale, x - floorf(x), 0, c, &gw, &gh, &left, &top);
         if (!g) continue;                                  // a space
         left += (int)floorf(x), top += (int)lroundf(baseline);
         for (int j = 0; j < gh; j++)

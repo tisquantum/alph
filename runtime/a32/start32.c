@@ -13,11 +13,11 @@
 #include <SDL3/SDL.h>
 
 #include "cfg.h"
+#include "draw32.h"
 #include "platform/platform.h"
 #define CPU32_STATE_ONLY
 #include "services32.h"
 #include "start32.h"
-#include "text32.h"
 
 // ---- invite codes: no vowels, so that none is a word, and nothing that is easily taken for something else
 #define CODE 6
@@ -53,50 +53,19 @@ const char *start32_relay(void) {
 }
 
 // ---- the window
-enum { BACK = 0x10213a, PANEL = 0x183a5c, CHOSEN = 0x25557f, UNDER = 0x1d4468, LEAF = 0x80d060, WHITE = 0xf4f7fa, GREY = 0x9fb4c8, WARN = 0xffb870 };
-enum { W = 960, H = 540 };                                 // the units it is laid out in
 static SDL_Window *win;
 static SDL_Surface *to;
-static float unit, left, top;
 static int quit, video;
-
-static void blend(int x, int y, uint32_t color, int a) {   // a: 0 to 255
-    uint32_t *p = (uint32_t *)((uint8_t *)to->pixels + y * to->pitch) + x, was = *p, out = 0;
-    for (int s = 0; s < 24; s += 8) {
-        int from = was >> s & 255, want = color >> s & 255;
-        out |= (uint32_t)(from + (want - from) * a / 255) << s;
-    }
-    *p = out;
-}
-static void box(float x, float y, float w, float h, float round, uint32_t color) {
-    x = left + x * unit, y = top + y * unit, w *= unit, h *= unit, round *= unit;
-    for (int j = (int)y; j < (int)(y + h + 1); j++)
-        for (int i = (int)x; i < (int)(x + w + 1); i++) {
-            if (i < 0 || j < 0 || i >= to->w || j >= to->h) continue;
-            float dx = fabsf((float)i + .5f - x - w / 2) - w / 2 + round, dy = fabsf((float)j + .5f - y - h / 2) - h / 2 + round;
-            float d = hypotf(dx > 0 ? dx : 0, dy > 0 ? dy : 0) + fminf(fmaxf(dx, dy), 0) - round;
-            if (d < .5f) blend(i, j, color, d < -.5f ? 255 : (int)(255 * (.5f - d)));
-        }
-}
-static void words(float x, float y, float size, uint32_t color, int align, const char *s) {   // align: 0 from x on, 1 around it, 2 up to it
-    size *= unit;
-    float wide = text32_width(s, size);
-    x = left + x * unit - wide * (float)align / 2, y = top + y * unit;
-    int x0 = (int)x - 2, w = (int)wide + 6, h = (int)(size * 1.4f), y0 = (int)(y - size);
-    uint8_t *cover = calloc((size_t)w * h + 1, 1);
-    if (!cover) return;
-    text32_draw(cover, w, h, s, x - (float)x0, y - (float)y0, size);
-    for (int j = 0; j < h; j++)
-        for (int i = 0; i < w; i++)
-            if (cover[j * w + i] && x0 + i >= 0 && y0 + j >= 0 && x0 + i < to->w && y0 + j < to->h) blend(x0 + i, y0 + j, color, cover[j * w + i]);
-    free(cover);
-}
 
 static int open_window(void) {
     if (win) return 1;
     if (!video && !(video = SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))) return 0;
     const char *f = cfg_get("TOTK_FULLSCREEN");
-    win = SDL_CreateWindow("Alph", W, H, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (f && atoi(f) ? SDL_WINDOW_FULLSCREEN : 0));
+    float scale = 1;
+#ifdef _WIN32                                              // elsewhere the desktop enlarges windows itself
+    scale = fmaxf(1, SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay()));
+#endif
+    win = SDL_CreateWindow("Alph", (int)(W * scale), (int)(H * scale), SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (f && atoi(f) ? SDL_WINDOW_FULLSCREEN : 0));
     if (!win) return 0;
     SDL_SetWindowMinimumSize(win, W / 2, H / 2);
     SDL_StartTextInput(win);
@@ -120,7 +89,7 @@ static uint64_t again;
 
 static int spot_at(float x, float y) {
     float d = SDL_GetWindowPixelDensity(win);
-    x = (x * d - left) / unit, y = (y * d - top) / unit;
+    draw32_point(x * d, y * d, &x, &y);
     for (int i = spot_n - 1; i >= 0; i--)
         if (x >= spots[i].x && y >= spots[i].y && x < spots[i].x + spots[i].w && y < spots[i].y + spots[i].h) return spots[i].id;
     return -1;
@@ -194,22 +163,16 @@ static Act next_act(void) {                                // the next one waiti
 static int begin(void) {
     to = SDL_GetWindowSurface(win);
     if (!to || SDL_BYTESPERPIXEL(to->format) != 4) return 0;
-    unit = fminf((float)to->w / W, (float)to->h / H);
-    left = ((float)to->w - W * unit) / 2, top = ((float)to->h - H * unit) / 2;
-    SDL_FillSurfaceRect(to, NULL, BACK);
+    draw32_to(to->pixels, to->w, to->h, to->pitch);
     spot_n = 0;
     return 1;
 }
 static void item(int id, float x, float y, float w, float h, int chosen) {
-    box(x, y, w, h, 10, chosen ? CHOSEN : hover == id ? UNDER : PANEL);
-    if (chosen) box(x, y + 8, 4, h - 16, 2, LEAF);
+    draw32_box(x, y, w, h, 10, chosen ? CHOSEN : hover == id ? UNDER : PANEL);
+    if (chosen) draw32_box(x, y + 8, 4, h - 16, 2, LEAF);
     if (spot_n < (int)(sizeof spots / sizeof *spots)) spots[spot_n].x = x, spots[spot_n].y = y, spots[spot_n].w = w, spots[spot_n].h = h, spots[spot_n++].id = id;
 }
-static void head(const char *title) {
-    words(60, 78, 34, WHITE, 0, title);
-    box(60, 94, 46, 4, 2, LEAF);
-}
-static void foot(const char *keys, const char *pad) { words(60, 508, 15, GREY, 0, by_pad ? pad : keys); }
+static void foot(const char *keys, const char *pad) { draw32_words(60, 508, 15, GREY, 0, by_pad ? pad : keys); }
 static void end(void) { SDL_UpdateWindowSurface(win); }
 static void rest(void) { plat_sleep_ms(15); }
 
@@ -263,15 +226,15 @@ static int menu(const char *said) {                        // which item, -1: cl
             if (a.what == ENTER || a.what == CLICK) return at;
         }
         if (!begin()) continue;
-        words(60, 92, 52, WHITE, 0, "Alph");
-        box(172, 52, 14, 14, 7, LEAF);
+        draw32_words(60, 92, 52, WHITE, 0, "Alph");
+        draw32_box(172, 52, 14, 14, 7, LEAF);
         for (int i = 0; i < N; i++) {
             float y = 126 + 62 * (float)i;
             item(i, 60, y, 840, 54, at == i);
-            words(84, y + 35, 22, WHITE, 0, items[i].what);
-            words(330, y + 34, 16, GREY, 0, items[i].more);
+            draw32_words(84, y + 35, 22, WHITE, 0, items[i].what);
+            draw32_words(330, y + 34, 16, GREY, 0, items[i].more);
         }
-        if (said) words(60, 468, 18, WARN, 0, said);
+        if (said) draw32_words(60, 468, 18, WARN, 0, said);
         foot("Arrow keys and Enter, or the mouse.   Esc closes Alph.", "D-pad and A.   B closes Alph.");
         end();
     }
@@ -295,18 +258,18 @@ static int join_page(void) {                               // 1: a code is in `r
         if (go && start32_code_read(code.s, room)) return 1;
         if (go) said = "A code has six letters and digits";
         if (!begin()) continue;
-        head("Join with a code");
-        words(60, 140, 18, GREY, 0, "Your friend sees the code after choosing \"Host for a friend\".");
+        draw32_head("Join with a code");
+        draw32_words(60, 140, 18, GREY, 0, "Your friend sees the code after choosing \"Host for a friend\".");
         int n = (int)strlen(code.s);
         for (int i = 0; i < CODE; i++) {
             float x = 195 + 92 * (float)i + (i > 2 ? 24 : 0);
-            box(x, 190, 80, 100, 10, i == n || (by_pad && i == n - 1) ? CHOSEN : PANEL);
+            draw32_box(x, 190, 80, 100, 10, i == n || (by_pad && i == n - 1) ? CHOSEN : PANEL);
             char c[2] = {i < n ? code.s[i] : 0};
-            words(x + 40, 260, 56, WHITE, 1, c);
+            draw32_words(x + 40, 260, 56, WHITE, 1, c);
         }
         item(1, 380, 330, 200, 54, n == CODE);
-        words(480, 365, 22, n == CODE ? WHITE : GREY, 1, "Join");
-        if (said) words(480, 430, 18, WARN, 1, said);
+        draw32_words(480, 365, 22, n == CODE ? WHITE : GREY, 1, "Join");
+        if (said) draw32_words(480, 430, 18, WARN, 1, said);
         foot("Type it, or Ctrl+V to paste.   Enter joins.   Esc goes back.", "Up and down change a letter, right adds one, left takes it away.   A joins.   B goes back.");
         end();
     }
@@ -353,21 +316,21 @@ static int host_page(void) {                               // 1: host for everyb
         }
         if (go) said = "Write a name first", at = 0;
         if (!begin()) continue;
-        head("Host for everybody");
-        words(60, 134, 17, GREY, 0, "Everybody who looks for a game sees this. The player who joins gets a copy of your save to play with you;");
-        words(60, 156, 17, GREY, 0, "yours stays as it is on this PC. Neither of you sees the other's address.");
+        draw32_head("Host for everybody");
+        draw32_words(60, 134, 17, GREY, 0, "Everybody who looks for a game sees this. The player who joins gets a copy of your save to play with you;");
+        draw32_words(60, 156, 17, GREY, 0, "yours stays as it is on this PC. Neither of you sees the other's address.");
         item(0, 60, 186, 840, 58, at == 0);
-        words(84, 222, 20, GREY, 0, "Name");
+        draw32_words(84, 222, 20, GREY, 0, "Name");
         char shown[20];
         snprintf(shown, sizeof shown, "%s%s", line.s, at == 0 && plat_now_ms() / 500 % 2 ? "|" : "");
-        words(330, 223, 24, WHITE, 0, shown);
+        draw32_words(330, 223, 24, WHITE, 0, shown);
         item(1, 60, 254, 840, 58, at == 1);
-        words(84, 290, 20, GREY, 0, "Wants to play");
-        words(330, 291, 24, WHITE, 0, wanted[wants]);
-        if (at == 1) words(876, 291, 20, LEAF, 2, "<   >");
+        draw32_words(84, 290, 20, GREY, 0, "Wants to play");
+        draw32_words(330, 291, 24, WHITE, 0, wanted[wants]);
+        if (at == 1) draw32_words(876, 291, 20, LEAF, 2, "<   >");
         item(2, 60, 336, 840, 58, at == 2);
-        words(480, 372, 22, WHITE, 1, "Open the game to everybody");
-        if (said) words(480, 440, 18, WARN, 1, said);
+        draw32_words(480, 372, 22, WHITE, 1, "Open the game to everybody");
+        if (said) draw32_words(480, 440, 18, WARN, 1, said);
         foot("Type a name.   Left and right choose.   Enter goes on.   Esc goes back.",
              "Name: up and down change a letter, right adds one, left takes it away.   A goes on.   B goes back.");
         end();
@@ -411,9 +374,9 @@ static int list_page(void) {                               // 1: the game to joi
             }
         }
         if (!begin()) continue;
-        head("Find a game");
+        draw32_head("Find a game");
         if (n > 0) {
-            words(84, 132, 15, GREY, 0, "Player"), words(400, 132, 15, GREY, 0, "Wants to play"), words(660, 132, 15, GREY, 0, "Waiting for"), words(876, 132, 15, GREY, 2, "Version");
+            draw32_words(84, 132, 15, GREY, 0, "Player"), draw32_words(400, 132, 15, GREY, 0, "Wants to play"), draw32_words(660, 132, 15, GREY, 0, "Waiting for"), draw32_words(876, 132, 15, GREY, 2, "Version");
         }
         for (int i = first; i < n && i < first + ROWS; i++) {
             const Net32Game *g = &games[i];
@@ -422,21 +385,21 @@ static int list_page(void) {                               // 1: the game to joi
             uint32_t color = other ? GREY : WHITE;
             char t[24];
             item(i, 60, y, 840, 48, at == i);
-            words(84, y + 31, 20, color, 0, g->name);
-            words(400, y + 31, 18, color, 0, wanted[g->wants >= 0 && g->wants < WANTS_N ? g->wants : 0]);
+            draw32_words(84, y + 31, 20, color, 0, g->name);
+            draw32_words(400, y + 31, 18, color, 0, wanted[g->wants >= 0 && g->wants < WANTS_N ? g->wants : 0]);
             snprintf(t, sizeof t, g->minutes ? "%d min" : "less than a minute", g->minutes);
-            words(660, y + 31, 18, GREY, 0, t);
-            words(876, y + 31, 16, other ? WARN : GREY, 2, g->version);
+            draw32_words(660, y + 31, 18, GREY, 0, t);
+            draw32_words(876, y + 31, 16, other ? WARN : GREY, 2, g->version);
         }
         const char *none = !ok ? "The relay was not found. Is this PC online?"
             : plat_now_ns() - heard > 8000000000ull ? "The relay does not answer"
             : n < 0 ? "Looking..." : !n ? "Nobody is waiting right now. Host for everybody, and others will find you here." : NULL;
         if (said) none = said;
-        if (none) words(480, n > 0 ? 484 : 280, 18, said || !ok ? WARN : GREY, 1, none);
+        if (none) draw32_words(480, n > 0 ? 484 : 280, 18, said || !ok ? WARN : GREY, 1, none);
         if (n > ROWS && !none) {
             char t[40];
             snprintf(t, sizeof t, "%d of %d", at + 1, games[0].total);
-            words(480, 484, 15, GREY, 1, t);
+            draw32_words(480, 484, 15, GREY, 1, t);
         }
         foot("Enter joins.   Esc goes back.   The list renews itself.", "A joins.   B goes back.   The list renews itself.");
         end();
@@ -457,25 +420,25 @@ static int ticked(int state) {
     dots[now / 400 % 4] = 0;
     if (state == NET32_OPEN && !public_game && hosting) {
         if (!copied) SDL_SetClipboardText(start32_code_show(room)), copied = 1;
-        head("Waiting for your friend");
-        words(480, 190, 20, GREY, 1, "Give them this code:");
-        box(270, 215, 420, 130, 14, PANEL);
-        words(480, 305, 76, WHITE, 1, start32_code_show(room));
-        words(480, 385, 17, GREY, 1, "It is on the clipboard. Your friend chooses \"Join with a code\". The game starts when they are here.");
+        draw32_head("Waiting for your friend");
+        draw32_words(480, 190, 20, GREY, 1, "Give them this code:");
+        draw32_box(270, 215, 420, 130, 14, PANEL);
+        draw32_words(480, 305, 76, WHITE, 1, start32_code_show(room));
+        draw32_words(480, 385, 17, GREY, 1, "It is on the clipboard. Your friend chooses \"Join with a code\". The game starts when they are here.");
     } else if (state == NET32_OPEN) {
-        head("Waiting for another player");
-        words(480, 230, 34, WHITE, 1, name);
+        draw32_head("Waiting for another player");
+        draw32_words(480, 230, 34, WHITE, 1, name);
         snprintf(line, sizeof line, "is listed. Wants to play: %s", wanted[wants]);
-        words(480, 270, 20, GREY, 1, line);
-        words(480, 340, 17, GREY, 1, "The game starts when somebody joins.");
+        draw32_words(480, 270, 20, GREY, 1, line);
+        draw32_words(480, 340, 17, GREY, 1, "The game starts when somebody joins.");
     } else {
         copied = 0;
-        head(hosting ? "Hosting" : "Joining");
+        draw32_head(hosting ? "Hosting" : "Joining");
         snprintf(line, sizeof line, "%s%s", state == NET32_LOADING ? "Getting the host's save" : hosting ? "Reaching the relay" : "Reaching the host", dots);
-        words(480, 270, 24, WHITE, 1, line);
+        draw32_words(480, 270, 24, WHITE, 1, line);
     }
     item(9, 400, 420, 160, 48, 0);
-    words(480, 451, 19, WHITE, 1, "Cancel");
+    draw32_words(480, 451, 19, WHITE, 1, "Cancel");
     foot("Esc gives up.", "B gives up.");
     end();
     return 0;
