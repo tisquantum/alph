@@ -127,6 +127,7 @@ Alph (*Pikmin 3 Deluxe*) only; TotK ignores them. [alph.md](alph.md), "Online co
 | --- | --- | --- | --- |
 | `player_name` | The name "Host for everybody" shows to other players, at most 16 letters, digits, spaces and `.-_`. The start screen saves the one last used. | Everybody who looks for a game sees it. | Safe |
 | `relay` (default `piks3.fly.dev`) | The server that passes the packets of online play on and lists the open games: a name or an address, with `:port` for another port than 35101. | Both players need the same one. | Safe |
+| `update_check` (default `1`) | `0` does not ask GitHub for a newer release when Alph starts (`alph/update.py`). | RecompLauncher updates its own copies, so nothing is asked under it. | Safe |
 | `start_screen` (default `1`) | `0` starts the game at once, without the screen to play alone, host or join. | Online play is then left to the command line. | Safe |
 
 ## Paths and files

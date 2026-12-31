@@ -2,6 +2,16 @@
 
 What each release brings. The release workflow publishes the part under a version's heading as that release's notes.
 
+## v0.5.1
+
+**Alph updates itself.** When it starts it asks GitHub for a newer version. If there is one, choose **Update now** and Alph downloads it, checks it against the release's checksum, puts it in place and starts again. Your save and settings stay. **Not now** starts the game as before.
+
+*Look for updates* on the settings page turns the question off. Copies installed by RecompLauncher are still updated by RecompLauncher.
+
+This version has to be unpacked over the old one by hand for the last time.
+
+**The first build no longer stops at 80 %.** The compiler could still stand still for good at the start of *Preparing the shaders*, for the same reason as at 78 % before v0.4.1.
+
 ## v0.5.0
 
 **Settings on a page of their own.** Choose **Settings** on the start screen, or open the same page while you play:

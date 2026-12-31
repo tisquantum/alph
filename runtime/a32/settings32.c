@@ -47,6 +47,7 @@ void settings32_start(void) {                              // before anything re
           "# Frames a second in the corner of the picture: off, fps or full. F10 switches it in the game\n#perf_overlay = off\n"
           "# 1: start in full screen, borderless. F11 switches it in the game\n#fullscreen = 0\n"
           "# 0: start the game at once, without the screen to play alone, host or join\n#start_screen = 1\n"
+          "# 0: do not ask GitHub for a newer version at the start\n#update_check = 1\n"
           "# The server that passes the packets of online play on. Both players need the same (relay/README.md)\n#relay = " NET32_RELAY "\n"
           "# Frames shown a second, read at the start: 60, 90, 120, 144 or any other up to 1000. Without it the game's own\n"
           "# 30. Online each player has their own\n#frame_rate = 60\n"

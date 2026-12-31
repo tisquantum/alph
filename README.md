@@ -85,7 +85,9 @@ Then choose co-op in the game's menu. Nobody has to open a port: a small server,
 
 ### Updating
 
-Unpack the new version over the old one, or let RecompLauncher do it. The `data` folder with your save and settings stays, and the first start builds what has changed. Alph never looks for updates, and connects to the relay only when you host, join or look for a game.
+When Alph starts it asks GitHub for a newer version and offers it: **Update now** downloads it, checks it, puts it in place and starts it. The `data` folder with your save and settings stays, and the game is built again. You can also unpack a new version over the old one yourself, and RecompLauncher updates what it has installed. Before v0.5.1 there was no updater, so that version has to be unpacked by hand.
+
+Besides that, Alph connects to the relay only when you host, join or look for a game. *Look for updates* on the settings page, or `update_check = 0` in `alph.ini`, turns the question to GitHub off.
 
 ## Building from source
 

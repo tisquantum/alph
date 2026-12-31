@@ -3,10 +3,11 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
-from . import Folders
+from . import Folders, update
 
 KEPT = 5
 NOT_BUILT = 20                          # exit code, explained in recomplauncher.json
@@ -38,6 +39,7 @@ def main(data, args):
     if env.get('RECOMPLAUNCHER_MODE') == 'bigpicture' and not chosen:
         env.setdefault('TOTK_FULLSCREEN', '1')
     version = (Path(__file__).resolve().parents[1] / 'VERSION').read_text(encoding='utf-8').strip()
+    threading.Thread(target=update.clean, daemon=True).start()
     with fresh_log(f.logs) as log:
         return subprocess.run([str(f.exe), '--romfs', str(f.dump / 'romfs'), '--save', str(f.saves), str(f.game / 'code'),
                                '--start-screen', '--alph-version', version, *args],

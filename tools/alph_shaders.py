@@ -20,7 +20,6 @@ import ctypes
 import os
 import re
 import struct
-import subprocess
 import sys
 import time
 from collections import Counter
@@ -45,10 +44,24 @@ _library = None
 
 
 def build_library(out):
+    """yaz0.c as a DLL. On Windows it is linked without any library, which it does not need: zig builds those from its sources
+    in its first link and can stand still there for good (build_alph.windows_libraries)."""
+    from build_alph import run_watched
     dll = out / 'yaz0.dll'
     source = ROOT / 'tools' / 'yaz0.c'
     if not dll.is_file() or dll.stat().st_mtime < source.stat().st_mtime:
-        subprocess.run([sys.executable, '-m', 'ziglang', 'cc', '-O2', '-s', '-fdeclspec', '-shared', str(source), '-o', str(dll)], check=True)
+        zig = [sys.executable, '-m', 'ziglang']
+        compiler = [*zig, 'cc', '-O2', '-fdeclspec', str(source)]
+        if os.name == 'nt':
+            o = out / 'yaz0.o'
+            code, text = run_watched([*compiler, '-c', '-o', str(o)])
+            if not code:
+                code, text = run_watched([*zig, 'lld-link', '-NOLOGO', '-DLL', '-NOENTRY', '-NODEFAULTLIB', '-MACHINE:X64', f'-OUT:{dll}', str(o)])
+            o.unlink(missing_ok=True)
+        else:
+            code, text = run_watched([*compiler, '-s', '-shared', '-o', str(dll)])
+        if code:
+            sys.exit(f'yaz0.c could not be compiled:\n{text[-3000:]}')
         (out / 'yaz0.lib').unlink(missing_ok=True)
     os.environ[LIBRARY] = str(dll)
 

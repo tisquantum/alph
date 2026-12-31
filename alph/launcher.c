@@ -4,6 +4,8 @@
 //   Alph.exe --prepare --game=FILE     the build alone, without a window, for RecompLauncher (alph/prepare.py)
 //   Alph.exe --play [options]          the start alone (alph/play.py)
 //
+// Before the first of these it asks for a newer release (alph/update.py) and offers it, and puts it in place.
+//
 // The work is done by `python -m alph` with the Python in app\python. Its processes are in a job, so ending this program,
 // or Cancel, ends them too. tools/release_alph.py compiles it. Its window looks as the game's start
 // screen does (runtime/a32/draw32.c); files are chosen in Explorer's own dialogs, or dropped on it.
@@ -76,6 +78,7 @@ static struct {
     CRITICAL_SECTION lock;
     double share;
     char text[LINE], tail[TAIL][LINE], wrong[LINE], which[16];   // what runs, the last other lines, and a wrong-input's reason and file
+    char own[24], newer[24];                               // versions, once there is a newer one
     int lines, cancelled;
     ULONGLONG began;
 } work;
@@ -90,6 +93,8 @@ static void take(char *s) {
         char *end = strchr(s + 12, ' ');
         strcpy(work.wrong, end ? end + 1 : s + 12);
         snprintf(work.which, sizeof work.which, "%.*s", end ? (int)(end - s - 12) : 0, s + 12);
+    } else if (!strncmp(s, "update ", 7)) {
+        if (sscanf(s + 7, "%23s %23s", work.own, work.newer) != 2) *work.newer = 0;
     } else if (*s) {
         strcpy(work.tail[work.lines++ % TAIL], s);
     }
@@ -107,14 +112,14 @@ static DWORD WINAPI reader(void *arg) {
         }
     return 0;
 }
-static int build(const wchar_t *args) {
+static int build(const wchar_t *mode, const wchar_t *args) {
     work.share = 0, work.lines = work.cancelled = 0, *work.text = *work.wrong = *work.which = 0;
     work.began = GetTickCount64();
     SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, TRUE};
     HANDLE write;
     if (!CreatePipe(&work.pipe, &write, &inherit, 0)) return 0;
     SetHandleInformation(work.pipe, HANDLE_FLAG_INHERIT, 0);
-    work.process = start(L"--prepare", args, write);
+    work.process = start(mode, args, write);
     CloseHandle(write);
     if (work.process) work.reader = CreateThread(NULL, 0, reader, NULL, 0, NULL);
     else CloseHandle(work.pipe);
@@ -129,11 +134,64 @@ static int built(void) {                                   // after its end. 1: 
     return !code;
 }
 
+// ---- a newer version, which update.py has left in update\new: each part of it changes places with the one before
+static int move(const wchar_t *from, const wchar_t *to) {   // a virus scanner may still look at what is new
+    for (int i = 0; i < 40; i++, Sleep(250)) {
+        if (MoveFileExW(from, to, 0)) return 1;
+        DWORD e = GetLastError();
+        if (e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION) return 0;
+    }
+    return 0;
+}
+static void part_path(wchar_t *path, const wchar_t *folder, const wchar_t *name) {
+    swprintf(path, LONG_PATH + 300, L"%ls\\%ls%ls", root, folder, name);
+}
+static int install(void) {                                 // 1: all of it is in place; 0: nothing has changed
+    enum { PARTS = 32 };
+    static wchar_t names[PARTS][260], here[LONG_PATH + 300], old[LONG_PATH + 300], new[LONG_PATH + 300];
+    int n = 0, i, ok = 1;
+    WIN32_FIND_DATAW f;
+    part_path(new, L"update\\new\\", L"*");
+    HANDLE h = FindFirstFileW(new, &f);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!wcscmp(f.cFileName, L".") || !wcscmp(f.cFileName, L"..") || !_wcsicmp(f.cFileName, L"data") || !_wcsicmp(f.cFileName, L"update")) continue;
+        if (n == PARTS) ok = 0;
+        else wcscpy(names[n++], f.cFileName);
+    } while (FindNextFileW(h, &f));
+    FindClose(h);
+    part_path(old, L"update\\old", L"");
+    if (!ok || !n || (!CreateDirectoryW(old, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)) return 0;
+    for (i = 0; i < n && ok; i++) {
+        part_path(here, L"", names[i]), part_path(old, L"update\\old\\", names[i]), part_path(new, L"update\\new\\", names[i]);
+        int was = GetFileAttributesW(here) != INVALID_FILE_ATTRIBUTES;
+        if (was && !move(here, old)) ok = 0;
+        else if (!move(new, here)) ok = 0, was && move(old, here);
+    }
+    if (ok) return 1;
+    for (i -= 2; i >= 0; i--) {                            // the one that failed is back already
+        part_path(here, L"", names[i]), part_path(old, L"update\\old\\", names[i]), part_path(new, L"update\\new\\", names[i]);
+        if (move(here, new) && GetFileAttributesW(old) != INVALID_FILE_ATTRIBUTES) move(old, here);
+    }
+    return 0;
+}
+static int again(const wchar_t *given) {                   // Alph.exe as it is now, instead of this one
+    static wchar_t exe[LONG_PATH + 300], line[2 * LONG_PATH];
+    part_path(exe, L"", L"Alph.exe");
+    if (swprintf(line, 2 * LONG_PATH, L"\"%ls\" %ls", exe, given) < 0) return 0;
+    STARTUPINFOW si = {.cb = sizeof si};
+    PROCESS_INFORMATION pi;
+    AllowSetForegroundWindow(ASFW_ANY);
+    if (!CreateProcessW(exe, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return 0;
+    CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+    return 1;
+}
+
 // ---- the window
-enum { CHECK, SETUP, BUILD, STOPPED, FAILED, SORRY };      // pages. SORRY: nothing to try again
-enum { NONE, GAME_FILE, GAME_FOLDER, UPDATE, KEYS, GO, CANCEL, OPEN_LOG, AGAIN, LEAVE };
+enum { CHECK, SETUP, BUILD, STOPPED, FAILED, SORRY, OFFER, FETCH, NOT_FETCHED };      // pages. SORRY: nothing to try again
+enum { NONE, GAME_FILE, GAME_FOLDER, UPDATE, KEYS, GO, CANCEL, OPEN_LOG, AGAIN, LEAVE, TAKE, LATER };
 static HWND win;
-static int page, done, focus, hover, pressed;              // done: 1 the game is built, -1 the player leaves
+static int page, done, focus, hover, pressed;              // done: 1 the game is built or this version stays, 2 there is a new one, -1 the player leaves
 static struct { float x, y, w, h; int id; } spots[8];      // the buttons on show, in the order Tab takes
 static int spot_n;
 static wchar_t game[LONG_PATH], update[LONG_PATH], keys[LONG_PATH], args[4 * LONG_PATH];
@@ -241,6 +299,26 @@ static void draw(void) {
         else snprintf(s, sizeof s, "This takes several minutes the first time. Alph goes on by itself when it is done.");
         draw32_words(60, 400, 16, GREY, 0, s);
         button(CANCEL, 400, 430, 160, 46, "Cancel", 1, 0);
+    } else if (page == OFFER) {
+        snprintf(s, sizeof s, "Alph v%s is out", work.newer);
+        draw32_head(s);
+        snprintf(s, sizeof s, "You have v%s. The update keeps your save and settings.", work.own);
+        draw32_words(60, 150, 18, GREY, 0, s);
+        draw32_words(60, 180, 18, GREY, 0, "The game is then built again, which takes several minutes. Online, both players need the same version.");
+        button(TAKE, 290, 300, 180, 50, "Update now", 1, 1);
+        button(LATER, 490, 300, 180, 50, "Not now", 1, 0);
+        draw32_words(60, 508, 15, FAINT, 0, "\"Look for updates\" in the settings turns this question off.");
+    } else if (page == FETCH) {
+        EnterCriticalSection(&work.lock);
+        double share = work.share < 0 ? 0 : work.share > 1 ? 1 : work.share;
+        snprintf(s, sizeof s, "%s", *work.text ? work.text : "Starting");
+        LeaveCriticalSection(&work.lock);
+        draw32_head("Updating Alph");
+        draw32_words(60, 158, 20, WHITE, 0, s);
+        draw32_box(60, 176, 840, 18, 9, PANEL);
+        if (share > 0) draw32_box(60, 176, share * 840 < 18 ? 18 : (float)share * 840, 18, 9, LEAF);
+        draw32_words(60, 240, 16, GREY, 0, "Alph starts again by itself when the new version is in place.");
+        button(CANCEL, 400, 430, 160, 46, "Cancel", 1, 0);
     } else if (page == STOPPED) {
         draw32_head("The build was stopped");
         draw32_words(60, 150, 18, GREY, 0, "The steps that were finished are kept. Going on starts with the one that was not.");
@@ -256,15 +334,16 @@ static void draw(void) {
         float x = page == FAILED ? 190 : log_name ? 290 : 390;
         if (page == FAILED) button(AGAIN, x, 380, 180, 50, "Try again", 1, 1), x += 200;
         if (log_name) button(OPEN_LOG, x, 380, 180, 50, "Open the log", 1, 0), x += 200;
-        button(LEAVE, x, 380, 180, 50, "Close", 1, 0);
+        if (page == NOT_FETCHED) button(LATER, 380, 380, 200, 50, "Go on without it", 1, 1);
+        else button(LEAVE, x, 380, 180, 50, "Close", 1, 0);
     }
 }
 
 static void go(int to) {
     page = to, hover = pressed = NONE;
-    focus = to == SETUP ? !*game ? GAME_FILE : ready() ? GO : KEYS : to == BUILD ? CANCEL : to == CHECK ? NONE : to == SORRY ? LEAVE : AGAIN;
-    if (taskbar) ITaskbarList3_SetProgressState(taskbar, win, to == BUILD ? TBPF_NORMAL : TBPF_NOPROGRESS);
-    if (to != BUILD) SetWindowTextW(win, TITLE);
+    focus = to == SETUP ? !*game ? GAME_FILE : ready() ? GO : KEYS : to == BUILD || to == FETCH ? CANCEL : to == OFFER ? TAKE : to == NOT_FETCHED ? LATER : to == CHECK ? NONE : to == SORRY ? LEAVE : AGAIN;
+    if (taskbar) ITaskbarList3_SetProgressState(taskbar, win, to == BUILD || to == FETCH ? TBPF_NORMAL : TBPF_NOPROGRESS);
+    if (to != BUILD && to != FETCH) SetWindowTextW(win, TITLE);
     InvalidateRect(win, NULL, FALSE);
 }
 static void sorry(int to, const char *what, const char *const *lines, const wchar_t *log) {   // lines NULL: the build's last ones
@@ -276,11 +355,19 @@ static void sorry(int to, const char *what, const char *const *lines, const wcha
 static void begin(int to) {
     static const char *const lines[] = {"The Python in Alph's app folder does not start. Unpack the whole zip again, and see whether",
                                         "a virus scanner has taken a file away.", NULL};
-    if (build(args)) go(to);
+    if (build(L"--prepare", args)) go(to);
     else sorry(SORRY, "The build does not start", lines, NULL);
 }
 static void ended(void) {                                  // the build's process has
-    if (built()) {
+    static const char *const stays[] = {"A file of this version is in use, or the folder cannot be written to.",
+                                        "Close Alph's other windows and try again at the next start. This version still works.", NULL};
+    if (page == FETCH) {
+        int there = built();
+        if (work.cancelled) done = 1;
+        else if (!there) sorry(NOT_FETCHED, "The update did not work", NULL, NULL);
+        else if (install()) done = 2;
+        else sorry(NOT_FETCHED, "The update could not be put in place", stays, NULL);
+    } else if (built()) {
         done = 1;
     } else if (work.cancelled) {
         go(STOPPED);
@@ -353,6 +440,11 @@ static void act(int id) {
         begin(BUILD);
     }
     if (id == CANCEL && work.process) work.cancelled = 1, TerminateJobObject(job, 1);
+    if (id == TAKE) {
+        if (build(L"--fetch-update", L"")) go(FETCH);
+        else done = 1;
+    }
+    if (id == LATER) done = 1;
     if (id == AGAIN) begin(BUILD);
     if (id == LEAVE) done = -1;
     if (id == OPEN_LOG) {
@@ -468,7 +560,7 @@ static int run(void) {                                     // until the game is 
         if (n && WaitForSingleObject(work.process, 0) == WAIT_OBJECT_0) ended();   // asked for by itself: messages can hide it
         while (!done && PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) TranslateMessage(&m), DispatchMessageW(&m);
         if (page == CHECK && work.share > .011) go(BUILD);
-        if (page != BUILD || done || GetTickCount64() - drawn < 100) continue;
+        if ((page != BUILD && page != FETCH) || done || GetTickCount64() - drawn < 100) continue;
         drawn = GetTickCount64();
         int now = (int)(work.share * 100);
         if (now != said) {
@@ -493,6 +585,11 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE before, wchar_t *unused, int show)
     InitializeCriticalSection(&work.lock);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     const wchar_t *given = after_name(GetCommandLineW()), *rest;
+    if (GetFileAttributesW(python) == INVALID_FILE_ATTRIBUTES) {   // was an update cut off between two moves?
+        static wchar_t old[LONG_PATH + 300], app[LONG_PATH + 300];
+        part_path(old, L"update\\old\\", L"app"), part_path(app, L"", L"app");
+        MoveFileExW(old, app, 0);
+    }
     if (GetFileAttributesW(python) == INVALID_FILE_ATTRIBUTES) {
         static const char *const lines[] = {"The app folder next to Alph.exe is missing.", "Unpack the whole zip into a folder and start Alph.exe there.", NULL};
         if (flag(given, L"--prepare") || flag(given, L"--play")) return 1;
@@ -509,10 +606,22 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE before, wchar_t *unused, int show)
 
     data_path(mark, L"alph\\build.json");                  // once the game is built, a start shows this window only if there is something to do
     int first = GetFileAttributesW(mark) == INVALID_FILE_ATTRIBUTES, ok = 0;
+    if (first) open_window(self), go(CHECK), UpdateWindow(win);
+    if (build(L"--check-update", L"")) {                   // an answer that takes longer is for another time
+        if (WaitForSingleObject(work.process, 4000) == WAIT_TIMEOUT) TerminateJobObject(job, 1);
+        built();
+        if (*work.newer) {
+            open_window(self);
+            go(OFFER);
+            int chosen = run();
+            if (chosen < 0) return 1;
+            if (chosen == 2 && again(given)) return 0;
+            go(CHECK), UpdateWindow(win);
+        }
+    }
     if (first) {
-        open_window(self);
         begin(CHECK);
-    } else if (build(args) && WaitForSingleObject(work.process, 3000) == WAIT_TIMEOUT) {
+    } else if (build(L"--prepare", args) && WaitForSingleObject(work.process, 3000) == WAIT_TIMEOUT) {
         open_window(self);
         go(CHECK);
     } else if (!(ok = work.process && built())) {

@@ -48,7 +48,8 @@ static const Row controls[] = {
      LIST("live", "pc", "xbox", "playstation", "nintendo"), LIST("Of the device in use", "Keyboard and mouse", "Xbox", "PlayStation", "Nintendo")}};
 static const Row general[] = {
     {"VOLUME", "Volume", "In percent.", "100", .from = 0, .to = 100, .step = 5},
-    {"START_SCREEN", "Start screen", "Off: Alph goes straight into the game, alone. This page stays within reach there, with F1.", "1", no_yes, off_on}};
+    {"START_SCREEN", "Start screen", "Off: Alph goes straight into the game, alone. This page stays within reach there, with F1.", "1", no_yes, off_on},
+    {"UPDATE_CHECK", "Look for updates", "Asks GitHub for a newer version when Alph starts, and offers it.", "1", no_yes, off_on}};
 
 // ---- the rows of the last: what can be bound
 static const struct { uint8_t action; const char *what; } binds[] = {

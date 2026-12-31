@@ -198,7 +198,9 @@ A release has no game code in it, so it cannot hold `alph.exe`: it is a kit that
 
 `Alph.exe` (`alph/launcher.c`) has one window, in which the player chooses their copy when it is needed and sees the build, and starts the game; on Linux `AppRun` and `alph/window.py` do. The build (`alph/prepare.py`) goes from the copy to `data\dump` (`tools/extract_alph.py`, checked against `tools/data/alph.json`), to C, to `data\alph\alph.exe`, to prepared shaders. Each step is skipped when its result was made from the same sources, so a start finds in a moment that nothing is to be done, and an update compiles what changed.
 
-[RecompLauncher](https://recomplauncher.com) reads `recomplauncher.json` at the top of the zip and does the same through `Alph.exe --prepare` and `Alph.exe --play`, with `data` in the folder it names (`RECOMPLAUNCHER_DATA`). Its settings page edits `alph.ini`: a setting renamed there has to be renamed in that file. Alph has no updater of its own.
+[RecompLauncher](https://recomplauncher.com) reads `recomplauncher.json` at the top of the zip and does the same through `Alph.exe --prepare` and `Alph.exe --play`, with `data` in the folder it names (`RECOMPLAUNCHER_DATA`). Its settings page edits `alph.ini`: a setting renamed there has to be renamed in that file. Under it Alph's own updater is off.
+
+The updater is `alph/update.py`: a start asks GitHub's API for the latest release, for at most four seconds, and offers a higher version. The download must have the SHA-256 the API gives. On Windows it is unpacked to `update\new`, and `Alph.exe` moves each part into place, the part before to `update\old`, and starts itself again; if a part cannot be moved, all go back. An AppImage is replaced as a file.
 
 ## Plan
 

@@ -8,8 +8,8 @@ The first time it asks for your own copy of the game: the game (0100F4C009322000
   - a folder with exefs and romfs, the update included.
 It then builds the game, which takes several minutes, and starts it. From then on Alph.exe starts the game at once.
 
-Your save, the settings (data\alph\alph.ini), pictures and logs are in the folder "data". To update, unpack a newer
-version over this one: "data" stays, and the first start builds what has changed.
+Your save, the settings (data\alph\alph.ini), pictures and logs are in the folder "data". Alph offers
+a new version when there is one. You can also unpack it over this one: "data" stays.
 
 Online co-op: choose "Host for a friend" and give your friend the code, or "Find a game".
 
