@@ -2,6 +2,20 @@
 
 What each release brings. The release workflow publishes the part under a version's heading as that release's notes.
 
+## v0.5.0
+
+**Settings on a page of their own.** Choose **Settings** on the start screen, or open the same page while you play:
+
+- **F1** or **Esc** on the keyboard, **Minus and Plus together** on a controller (View and Menu, Share and Options).
+- Picture: frame rate, resolution, aspect ratio, full screen.
+- Controls: what the right stick and the mouse do, dead zone, mouse speed, motion, rumble, button prompts.
+- Buttons: every key, mouse button, controller button and stick direction, bound by pressing it.
+- Volume, and whether Alph begins with the start screen.
+
+Frame rate, resolution and aspect ratio change at the next start; everything else at once. The game goes on while the page is open, online too. `alph.ini` still holds the settings and can still be edited.
+
+**Frame rate on screen.** F10 shows the frames a second, then frame times as well, then nothing. It is on the settings page too.
+
 ## v0.4.1
 
 **The first build no longer stops at 78 %.** On some PCs the compiler stood still for good while it prepared its own libraries. The release now brings those libraries along, and a compiler that stands still is ended and started again.

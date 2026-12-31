@@ -191,17 +191,8 @@ void lw_count(LwStage s, uint64_t t, uint64_t (*d)(void *), void *c) { (void)s, 
 void lw_count_end(LwStage s) { (void)s; }
 void lw_game_window(void) {}
 
-int menu_overlay_frame(uint64_t f, const MenuTarget *t, const char **shot) { (void)f, (void)t; *shot = NULL; return 0; }
-void menu_overlay_draw(VkCommandBuffer cb) { (void)cb; }
-void menu_vk_release(void) {}
 int menu_ui_open(const char *l) { (void)l; return 0; }
-int menu_is_open(void) { return 0; }
-void menu_toggle(void) {}
-void menu_perf_cycle(void) {}
-#ifdef _WIN32
-int menu_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *r) { (void)h, (void)m, (void)w, (void)l, (void)r; return 0; }
-#else
-void menu_sdl_event(const union SDL_Event *e) { (void)e; }
+#ifndef _WIN32
 int swkbd_sdl_event(const union SDL_Event *e) { (void)e; return 0; }
 #endif
 void prompts_hud_draw(int g, uint32_t w, uint32_t h, uint8_t *d) { (void)g, (void)w, (void)h, (void)d; }

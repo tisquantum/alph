@@ -1368,6 +1368,9 @@ int cfg_int(const char *name) {
 int cfg_bool(const char *name) { return strcmp(cfg_value(name), "0") != 0; }
 
 int cfg_perf_overlay_pad_enabled(void) {
+#ifdef ALPH
+    return 0;                                              // Pikmin 3 has the right stick held in to move the squad: too close
+#endif
     return strcasecmp(cfg_value("TOTK_PERF_OVERLAY_PAD"), "none") != 0;
 }
 
@@ -1526,6 +1529,12 @@ int cfg_save_to(const char *path) {
             if (*t) tail = i;
             if (line_key(t, 1, k, sizeof k) && !strcmp(k, entries[e].key)) example = i;
         }
+#ifdef ALPH                                               // alph.ini has no sections, and an example line for each setting
+        for (int i = 0; i < nl && example < 0; i++) {
+            line_text(&lines[i], i == 0, t, sizeof t);
+            if (line_key(t, 1, k, sizeof k) && !strcmp(k, entries[e].key)) example = i;
+        }
+#endif
         after_key[e] = example >= 0 ? example : tail;
     }
     Out o = {0};

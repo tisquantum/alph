@@ -14,6 +14,8 @@
 
 #include "cfg.h"
 #include "draw32.h"
+#include "input_map.h"
+#include "options32.h"
 #include "platform/platform.h"
 #define CPU32_STATE_ONLY
 #include "services32.h"
@@ -80,16 +82,19 @@ void start32_close(void) {
 }
 
 // ---- what the player does
-enum { NONE, UP, DOWN, LEFT, RIGHT, ENTER, ESCAPE, ERASE, PASTE, CHAR, CLICK };
+enum { NONE, UP, DOWN, LEFT, RIGHT, ENTER, ESCAPE, ERASE, PASTE, CHAR, CLICK, PREV, NEXT, WHEEL_UP, WHEEL_DOWN };
 typedef struct { int what, c, at; } Act;                   // c: the character; at: the item under the mouse
 static struct { float x, y, w, h; int id; } spots[40];     // items of the picture on show, for the mouse
 static int spot_n, hover = -1;
+static float mouse_x = -1, mouse_y = -1;                   // in the picture's units
 static int held, by_pad;
 static uint64_t again;
+static int in_options;                                     // the settings page finds out itself what is under the mouse
 
 static int spot_at(float x, float y) {
     float d = SDL_GetWindowPixelDensity(win);
     draw32_point(x * d, y * d, &x, &y);
+    mouse_x = x, mouse_y = y;
     for (int i = spot_n - 1; i >= 0; i--)
         if (x >= spots[i].x && y >= spots[i].y && x < spots[i].x + spots[i].w && y < spots[i].y + spots[i].h) return spots[i].id;
     return -1;
@@ -106,6 +111,8 @@ static int pad_act(const SDL_GamepadButtonEvent *b) {
     case SDL_GAMEPAD_BUTTON_EAST: return swapped ? ENTER : ESCAPE;
     case SDL_GAMEPAD_BUTTON_START: return ENTER;
     case SDL_GAMEPAD_BUTTON_WEST: return ERASE;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return PREV;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return NEXT;
     default: return NONE;
     }
 }
@@ -116,7 +123,7 @@ static Act next_act(void) {                                // the next one waiti
         switch (e.type) {
         case SDL_EVENT_QUIT: case SDL_EVENT_WINDOW_CLOSE_REQUESTED: quit = 1; return (Act){ESCAPE, 0, -1};
         case SDL_EVENT_KEY_DOWN:
-            by_pad = 0, hover = -1;
+            by_pad = 0, hover = -1, mouse_x = mouse_y = -1;
             switch (e.key.key) {
             case SDLK_UP: a.what = UP; break;
             case SDLK_DOWN: case SDLK_TAB: a.what = DOWN; break;
@@ -124,7 +131,9 @@ static Act next_act(void) {                                // the next one waiti
             case SDLK_RIGHT: a.what = RIGHT; break;
             case SDLK_RETURN: case SDLK_KP_ENTER: if (!e.key.repeat) a.what = ENTER; break;
             case SDLK_ESCAPE: if (!e.key.repeat) a.what = ESCAPE; break;
-            case SDLK_BACKSPACE: a.what = ERASE; break;
+            case SDLK_BACKSPACE: case SDLK_DELETE: a.what = ERASE; break;
+            case SDLK_PAGEUP: a.what = PREV; break;
+            case SDLK_PAGEDOWN: a.what = NEXT; break;
             case SDLK_V: if (e.key.mod & SDL_KMOD_CTRL) a.what = PASTE; break;
             }
             break;
@@ -134,10 +143,12 @@ static Act next_act(void) {                                // the next one waiti
         case SDL_EVENT_MOUSE_MOTION: hover = spot_at(e.motion.x, e.motion.y); break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
             by_pad = 0;
-            if (e.button.button == SDL_BUTTON_LEFT && (a.at = spot_at(e.button.x, e.button.y)) >= 0) a.what = CLICK;
+            if (e.button.button == SDL_BUTTON_LEFT && in_options) spot_at(e.button.x, e.button.y), a.what = CLICK;
+            else if (e.button.button == SDL_BUTTON_LEFT && (a.at = spot_at(e.button.x, e.button.y)) >= 0) a.what = CLICK;
             break;
+        case SDL_EVENT_MOUSE_WHEEL: a.what = e.wheel.y > 0 ? WHEEL_UP : e.wheel.y < 0 ? WHEEL_DOWN : NONE; break;
         case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e.gdevice.which); break;
-        case SDL_EVENT_GAMEPAD_BUTTON_DOWN: a.what = pad_act(&e.gbutton), by_pad = 1, hover = -1, again = plat_now_ns() + 400000000; break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN: a.what = pad_act(&e.gbutton), by_pad = 1, hover = -1, mouse_x = mouse_y = -1, again = plat_now_ns() + 400000000; break;
         case SDL_EVENT_GAMEPAD_BUTTON_UP: held = NONE; break;
         case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
             int v = e.gaxis.value, side = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY, now = NONE;
@@ -213,7 +224,8 @@ static int menu(const char *said) {                        // which item, -1: cl
         {"Host for a friend", "You get a code to give to one friend. Nobody else can join."},
         {"Join with a code", "Type the code your friend gave you."},
         {"Find a game", "See who is looking for somebody to play with."},
-        {"Host for everybody", "Your game is listed for other players, under a name you choose."}};
+        {"Host for everybody", "Your game is listed for other players, under a name you choose."},
+        {"Settings", "Picture, controls, keys and buttons, sound."}};
     enum { N = sizeof items / sizeof *items };
     static int at;
     for (;; rest()) {
@@ -229,12 +241,12 @@ static int menu(const char *said) {                        // which item, -1: cl
         draw32_words(60, 92, 52, WHITE, 0, "Alph");
         draw32_box(172, 52, 14, 14, 7, LEAF);
         for (int i = 0; i < N; i++) {
-            float y = 126 + 62 * (float)i;
-            item(i, 60, y, 840, 54, at == i);
-            draw32_words(84, y + 35, 22, WHITE, 0, items[i].what);
-            draw32_words(330, y + 34, 16, GREY, 0, items[i].more);
+            float y = 124 + 56 * (float)i;
+            item(i, 60, y, 840, 48, at == i);
+            draw32_words(84, y + 32, 22, WHITE, 0, items[i].what);
+            draw32_words(330, y + 31, 16, GREY, 0, items[i].more);
         }
-        if (said) draw32_words(60, 468, 18, WARN, 0, said);
+        if (said) draw32_words(60, 482, 18, WARN, 0, said);
         foot("Arrow keys and Enter, or the mouse.   Esc closes Alph.", "D-pad and A.   B closes Alph.");
         end();
     }
@@ -406,6 +418,99 @@ static int list_page(void) {                               // 1: the game to joi
     }
 }
 
+// ---- settings (options32.c)
+static int key_of(SDL_Scancode s) {                        // KEY_ of input_map.h
+    static const struct { uint16_t s; uint8_t key; } own[] = {{SDL_SCANCODE_0, KEY_0}, {SDL_SCANCODE_SPACE, KEY_SPACE}, {SDL_SCANCODE_TAB, KEY_TAB},
+        {SDL_SCANCODE_LSHIFT, KEY_LSHIFT}, {SDL_SCANCODE_LCTRL, KEY_LCTRL}, {SDL_SCANCODE_UP, KEY_UP}, {SDL_SCANCODE_DOWN, KEY_DOWN},
+        {SDL_SCANCODE_LEFT, KEY_LEFT}, {SDL_SCANCODE_RIGHT, KEY_RIGHT}, {SDL_SCANCODE_RETURN, KEY_ENTER}, {SDL_SCANCODE_KP_ENTER, KEY_ENTER},
+        {SDL_SCANCODE_BACKSPACE, KEY_BACKSPACE}, {SDL_SCANCODE_RSHIFT, KEY_RSHIFT}, {SDL_SCANCODE_RCTRL, KEY_RCTRL}, {SDL_SCANCODE_LALT, KEY_LALT},
+        {SDL_SCANCODE_CAPSLOCK, KEY_CAPSLOCK}, {SDL_SCANCODE_INSERT, KEY_INSERT}, {SDL_SCANCODE_DELETE, KEY_DELETE}, {SDL_SCANCODE_HOME, KEY_HOME},
+        {SDL_SCANCODE_END, KEY_END}, {SDL_SCANCODE_PAGEUP, KEY_PAGEUP}, {SDL_SCANCODE_PAGEDOWN, KEY_PAGEDOWN}, {SDL_SCANCODE_F9, KEY_F9},
+        {SDL_SCANCODE_F12, KEY_F12}, {SDL_SCANCODE_KP_0, KEY_NUM0}, {SDL_SCANCODE_KP_PLUS, KEY_NUM_ADD}, {SDL_SCANCODE_KP_MINUS, KEY_NUM_SUB},
+        {SDL_SCANCODE_KP_MULTIPLY, KEY_NUM_MUL}, {SDL_SCANCODE_KP_DIVIDE, KEY_NUM_DIV}, {SDL_SCANCODE_KP_PERIOD, KEY_NUM_DECIMAL},
+        {SDL_SCANCODE_MINUS, KEY_MINUS}, {SDL_SCANCODE_EQUALS, KEY_EQUALS}, {SDL_SCANCODE_LEFTBRACKET, KEY_LBRACKET},
+        {SDL_SCANCODE_RIGHTBRACKET, KEY_RBRACKET}, {SDL_SCANCODE_SEMICOLON, KEY_SEMICOLON}, {SDL_SCANCODE_APOSTROPHE, KEY_APOSTROPHE},
+        {SDL_SCANCODE_COMMA, KEY_COMMA}, {SDL_SCANCODE_PERIOD, KEY_PERIOD}, {SDL_SCANCODE_SLASH, KEY_SLASH}, {SDL_SCANCODE_BACKSLASH, KEY_BACKSLASH},
+        {SDL_SCANCODE_GRAVE, KEY_GRAVE}};
+    if (s >= SDL_SCANCODE_A && s <= SDL_SCANCODE_Z) return KEY_A + (int)(s - SDL_SCANCODE_A);
+    if (s >= SDL_SCANCODE_1 && s <= SDL_SCANCODE_9) return KEY_1 + (int)(s - SDL_SCANCODE_1);
+    if (s >= SDL_SCANCODE_KP_1 && s <= SDL_SCANCODE_KP_9) return KEY_NUM1 + (int)(s - SDL_SCANCODE_KP_1);
+    if (s >= SDL_SCANCODE_F2 && s <= SDL_SCANCODE_F7) return KEY_F2 + (int)(s - SDL_SCANCODE_F2);
+    for (size_t i = 0; i < sizeof own / sizeof *own; i++) if (own[i].s == s) return own[i].key;
+    return KEY_NONE;
+}
+static void capture(void) {                                // the press the page waits for
+    static const uint8_t pads[] = {[SDL_GAMEPAD_BUTTON_SOUTH] = PAD_SOUTH, [SDL_GAMEPAD_BUTTON_EAST] = PAD_EAST, [SDL_GAMEPAD_BUTTON_WEST] = PAD_WEST,
+        [SDL_GAMEPAD_BUTTON_NORTH] = PAD_NORTH, [SDL_GAMEPAD_BUTTON_LEFT_STICK] = PAD_LSTICK, [SDL_GAMEPAD_BUTTON_RIGHT_STICK] = PAD_RSTICK,
+        [SDL_GAMEPAD_BUTTON_LEFT_SHOULDER] = PAD_L, [SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER] = PAD_R, [SDL_GAMEPAD_BUTTON_START] = PAD_START,
+        [SDL_GAMEPAD_BUTTON_BACK] = PAD_BACK, [SDL_GAMEPAD_BUTTON_DPAD_LEFT] = PAD_DPAD_LEFT, [SDL_GAMEPAD_BUTTON_DPAD_UP] = PAD_DPAD_UP,
+        [SDL_GAMEPAD_BUTTON_DPAD_RIGHT] = PAD_DPAD_RIGHT, [SDL_GAMEPAD_BUTTON_DPAD_DOWN] = PAD_DPAD_DOWN,
+        [SDL_GAMEPAD_BUTTON_LEFT_PADDLE1] = PAD_LPADDLE1, [SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1] = PAD_RPADDLE1,
+        [SDL_GAMEPAD_BUTTON_LEFT_PADDLE2] = PAD_LPADDLE2, [SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2] = PAD_RPADDLE2, [SDL_GAMEPAD_BUTTON_TOUCHPAD] = PAD_TOUCHPAD};
+    int want = options32_waiting();
+    for (SDL_Event e; options32_waiting() && SDL_PollEvent(&e);) {
+        int key = 0, pad = 0;
+        if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) { quit = 1; options32_got(0, 0); return; }
+        if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
+            if (e.key.scancode == SDL_SCANCODE_ESCAPE) { options32_got(0, 0); return; }
+            key = key_of(e.key.scancode);
+        }
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button >= 1 && e.button.button <= 5)
+            key = (const int[]){KEY_MOUSE_L, KEY_MOUSE_M, KEY_MOUSE_R, KEY_MOUSE_X1, KEY_MOUSE_X2}[e.button.button - 1];
+        if (e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) held = NONE;
+        if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button < sizeof pads) pad = pads[e.gbutton.button], held = NONE;
+        if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e.gaxis.value) > 22000) {
+            int more = e.gaxis.value > 0;
+            switch (e.gaxis.axis) {
+            case SDL_GAMEPAD_AXIS_LEFTX: pad = more ? PAD_LS_RIGHT : PAD_LS_LEFT; break;
+            case SDL_GAMEPAD_AXIS_LEFTY: pad = more ? PAD_LS_DOWN : PAD_LS_UP; break;
+            case SDL_GAMEPAD_AXIS_RIGHTX: pad = more ? PAD_RS_RIGHT : PAD_RS_LEFT; break;
+            case SDL_GAMEPAD_AXIS_RIGHTY: pad = more ? PAD_RS_DOWN : PAD_RS_UP; break;
+            case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: pad = PAD_ZL; break;
+            case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: pad = PAD_ZR; break;
+            }
+            // a stick stays where the page would take it for a step: as if it was held already
+            if (want == 2 && e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) held = more ? RIGHT : LEFT, again = UINT64_MAX;
+            if (want == 2 && e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) held = more ? DOWN : UP, again = UINT64_MAX;
+        }
+        if (want == 1 ? key : pad) options32_got(key, pad);
+    }
+}
+static int pad_kind(void) {
+    int n = 0, kind = PAD_KIND_NONE;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n);
+    if (n) switch (SDL_GetGamepadTypeForID(ids[0])) {
+    case SDL_GAMEPAD_TYPE_PS3: case SDL_GAMEPAD_TYPE_PS4: case SDL_GAMEPAD_TYPE_PS5: kind = PAD_KIND_PLAYSTATION; break;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: kind = PAD_KIND_NINTENDO; break;
+    default: kind = PAD_KIND_XBOX;
+    }
+    SDL_free(ids);
+    return kind;
+}
+static void settings_page(void) {
+    static const uint8_t acts[] = {[UP] = OPT_UP, [DOWN] = OPT_DOWN, [LEFT] = OPT_LEFT, [RIGHT] = OPT_RIGHT, [ENTER] = OPT_ENTER, [ESCAPE] = OPT_BACK,
+                                   [ERASE] = OPT_ERASE, [PREV] = OPT_PREV, [NEXT] = OPT_NEXT, [WHEEL_UP] = OPT_UP, [WHEEL_DOWN] = OPT_DOWN};
+    int full = cfg_bool("TOTK_FULLSCREEN");
+    options32_open(0);
+    in_options = 1;
+    for (int on = 1; on && !quit; rest()) {
+        if (options32_waiting()) capture();
+        else for (Act a; on && !options32_waiting() && (a = next_act()).what;) {
+            if (a.what == CHAR) a.what = a.c == 'q' || a.c == 'Q' ? PREV : a.c == 'e' || a.c == 'E' ? NEXT : NONE;
+            on = !quit && (a.what == CLICK ? options32_click(mouse_x, mouse_y) : options32_act(acts[a.what]));
+        }
+        if (cfg_bool("TOTK_FULLSCREEN") != full) full = !full, SDL_SetWindowFullscreen(win, full);
+        options32_tick();
+        if (!on || !begin()) continue;
+        options32_hover(mouse_x, mouse_y);
+        options32_draw(by_pad, pad_kind());
+        end();
+    }
+    in_options = 0;
+    options32_save();
+}
+
 // ---- while net32.c makes the session
 static int hosting;
 static int ticked(int state) {
@@ -455,6 +560,7 @@ int start32(Net32Options *o, const char *version, const char *said) {
         if (what < 0) return 0;
         *o = (Net32Options){0};
         if (!what) return 1;
+        if (what == 5) { settings_page(); continue; }
         hosting = what == 1 || what == 4, public_game = what == 4;
         if (hosting) start32_code(room);
         ready = what == 1 ? 1 : what == 2 ? join_page() : what == 3 ? list_page() : host_page();

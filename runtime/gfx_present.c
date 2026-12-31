@@ -29,6 +29,9 @@
 #include "ui/menu.h"
 #include "vk.h"
 #include "vk_fg.h"
+#ifdef ALPH
+void overlay32_copy(VkCommandBuffer cb, VkImage to);       // into an image laid out as a transfer's destination
+#endif
 
 #define FRAMES 4   // two frame-generation pairs in flight when async flip pacing overlaps blit N with pair N-1
 #define MAX_IMAGES 16
@@ -1106,6 +1109,13 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     // HDR10: the menu goes into vk_hdr.c's RGBA8 image, which is then blended onto the swapchain image at the HUD's white
     VkImageView menu_view = overlay && g_sc_hdr ? vk_hdr_ui_target(cb, g_sc_ext.width, g_sc_ext.height) : VK_NULL_HANDLE;
     if (overlay && g_sc_hdr && !menu_view) overlay = 0;
+#ifdef ALPH                                               // whole boxes, copied onto the picture (a32/overlay32.c)
+    if (overlay && !g_sc_hdr) {
+        sync_barrier(cb, dst, last, last, last_stage, last_write, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        overlay32_copy(cb, dst);
+    }
+    overlay = 0;
+#endif
     if (overlay) {
         sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, last_stage, last_write,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,

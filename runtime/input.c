@@ -1795,22 +1795,30 @@ void input_map_snapshot(InputMap *m) {
 }
 
 int input_capture(int reset, int *id) {
-    static uint8_t prev_k[KEY_COUNT], prev_p[PAD_COUNT];
+    static uint8_t prev_k[KEY_COUNT], prev_p[PAD_ALL];
     static int prev_esc;
-    uint8_t k[KEY_COUNT] = {0}, p[PAD_COUNT] = {0};
+    uint8_t k[KEY_COUNT] = {0}, p[PAD_ALL] = {0};
     int fg = ikb_foreground();
     for (int i = 1; i < KEY_COUNT; i++) k[i] = fg && ikb_down(i);
     int esc = fg && ikb_escape();
     plat_mutex_lock(&lock);
     if (!state) start();
+#ifdef ALPH                                               // and a stick pushed most of the way
+    if (state == 1 && pad_physical(p)) {
+        static const uint8_t axis[4] = {SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY};
+        for (int i = 0; i < 4; i++)                        // left, up, right, down of each; SDL's up is negative
+            p[PAD_LS_LEFT + i / 2 * 4 + i % 2] = pad_now.axis[axis[i]] < -22000, p[PAD_LS_LEFT + i / 2 * 4 + i % 2 + 2] = pad_now.axis[axis[i]] > 22000;
+    }
+#else
     if (state == 1) pad_physical(p);
+#endif
     plat_mutex_unlock(&lock);
     int got = INPUT_CAPTURE_NONE;
     if (!reset) {
         if (esc && !prev_esc) got = INPUT_CAPTURE_CANCEL;
         for (int i = 1; i < KEY_COUNT && !got; i++)
             if (k[i] && !prev_k[i]) got = INPUT_CAPTURE_KEY, *id = i;
-        for (int i = 1; i < PAD_COUNT && !got; i++)
+        for (int i = 1; i < PAD_ALL && !got; i++)
             if (p[i] && !prev_p[i]) got = INPUT_CAPTURE_PAD, *id = i;
     }
     memcpy(prev_k, k, sizeof k);

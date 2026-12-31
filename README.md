@@ -56,7 +56,7 @@ This is an early version. The title screen, menus, cutscenes, levels, split scre
 
 ## Settings and controls
 
-Settings are in `data\alph\alph.ini`, which explains each one. Controls change as soon as the file is saved; frame rate and aspect ratio at the next start. F11 switches full screen, Esc releases the mouse.
+Choose **Settings** on the start screen. In the game, F1 or Esc opens the same page, and so do Minus and Plus held together on a controller. Every key, button and stick direction can be bound there. Frame rate, resolution and aspect ratio change at the next start, the rest at once. F10 shows the frames a second, F11 switches full screen. The settings are kept in `data\alph\alph.ini`, which explains each one and can be edited too.
 
 | | Controller | Keyboard and mouse |
 |---|---|---|

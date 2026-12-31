@@ -38,11 +38,13 @@ void settings32_start(void) {                              // before anything re
     if (!ini(path, sizeof path) || plat_fs_mtime(path, &when)) return;
     FILE *f = fopen(path, "wbx");
     if (!f) return;
-    fputs("# Alph settings. Remove the # in front of a line and change it; it takes effect when the file is saved.\n\n"
+    fputs("# Alph settings. Remove the # in front of a line and change it; it takes effect when the file is saved.\n"
+          "# The same settings are on the start screen and, with F1, Esc or Minus and Plus together, in the game.\n\n"
           "# Shape of the picture, read at the start: auto (that of the display), 16:9, 16:10, 21:9, 2.4:1 or 32:9\n"
           "#aspect_ratio = auto\n"
           "# Resolution the game is drawn at, read at the start: 1 as on the console (1280x720), 2 for 2560x1440, 3 for\n"
           "# 3840x2160, 4 for 5120x2880. Wider or taller pictures have more\n#internal_resolution = 1\n"
+          "# Frames a second in the corner of the picture: off, fps or full. F10 switches it in the game\n#perf_overlay = off\n"
           "# 1: start in full screen, borderless. F11 switches it in the game\n#fullscreen = 0\n"
           "# 0: start the game at once, without the screen to play alone, host or join\n#start_screen = 1\n"
           "# The server that passes the packets of online play on. Both players need the same (relay/README.md)\n#relay = " NET32_RELAY "\n"
@@ -53,6 +55,7 @@ void settings32_start(void) {                              // before anything re
           "# 1: the mouse moves the cursor, and the camera once the cursor can go no further. 0, and always in online play:\n"
           "# the mouse turns the camera\n#mouse_aim = 1\n"
           "# Motion sensors of the gamepad, for the game's own motion controls: 1 or 0\n#motion = 1\n"
+          "# Rumble strength in percent, 0 (off) to 300. Volume of the game, 0 to 100\n#rumble_strength = 130\n#volume = 100\n"
           "# Buttons shown: live (those of the device in use), pc, xbox, playstation or nintendo\n#prompts = live\n"
           "# Which gamepad button is A: auto (the one labelled A), xbox (the bottom one) or nintendo (the right one)\n"
           "#pad_layout = auto\n"
@@ -112,8 +115,8 @@ static void reload(const char *path) {                     // the settings that 
     for (int a = 0; a < ACTION_COUNT; a++) {               // a line taken out: the default again
         char name[80];
         snprintf(name, sizeof name, "TOTK_BIND_%s", input_action_name(a));
-        const char *had = cfg_get(name);
-        if (!(bound >> a & 1) && had && *had) cfg_set(name, "");
+        const char *had = cfg_get(name), *key = name + 5;
+        if (!(bound >> a & 1) && had && *had) cfg_reset(&key, 1);
     }
     rt32_log("settings: read %s again", path);
 }

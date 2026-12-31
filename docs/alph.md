@@ -25,7 +25,7 @@ Alph is a static recompilation of *Pikmin 3 Deluxe* (title `0100F4C009322000`, u
 | Kernel | `runtime/a32/kernel32.c` | guest threads on three virtual cores, mutexes, condition variables, events, address waits, memory |
 | Services | `services32.c`, `fs32.c`, `save32.c`, `devices32.c` | host versions of SDK functions, bound by symbol in the dispatch table |
 | Graphics | `nvn32.c`, `gfx32.c`, `tools/gen_nvn32.py` | the game's NVN calls go to the front end and Vulkan back end TotK uses, with its shader translator |
-| Input | `input32.c`, `glyphs32.c`, `settings32.c` | gamepads, keyboard and mouse through the TotK port's input code; rebindable; the prompts show the device in use |
+| Input | `input32.c`, `glyphs32.c`, `settings32.c`, `options32.c`, `overlay32.c` | gamepads, keyboard and mouse through the TotK port's input code; rebindable; the prompts show the device in use |
 | Audio | `audio32.c` | the game's SDK talks to the repository's `audren:u` and its mixer, as TotK's does |
 | Movies | `movie32.c`, `media_win.c` | the game's own player and MP4 reader, with Windows' H.264 and AAC decoders |
 | Run | `runtime/a32/boot32.c` | the title screen, the menus, the cutscenes, play in the levels, split-screen and online co-op, bingo battle, the end of a day and its save |
@@ -93,6 +93,8 @@ The followers can be pushed about, seen from the camera, as with the C-stick of 
 ## Controls
 
 Any gamepad SDL knows works, with rumble and, where the pad has them, motion sensors. The keyboard and mouse play as the same controller. At the first start `alph.exe` writes `alph.ini` next to itself, with every control, its default and the names of keys and buttons; a saved change takes effect within a second, in the prompts too.
+
+The settings page (`options32.c`) edits the same file. The start screen shows it, and `overlay32.c` puts it over the running game, with F1, Esc or Minus and Plus together; the game gets no input meanwhile and goes on, so that online the other machine only sees a player who does nothing. F10 (`perf_overlay` in `alph.ini`: `off`, `fps`, `full`) shows the frames a second. Both are drawn by the processor and copied onto the picture just before it is shown (`gfx_present.c`), so `--shot`, which saves the game's own picture, does not have them.
 
 | Game | Switch button | Keyboard and mouse |
 |---|---|---|
@@ -208,7 +210,7 @@ Each stage is needed by the ones after it.
 4. **Playable start to finish at the original 30 fps.** The reference for everything below. Good enough to go on; what is left is listed under What works.
 5. **Shader pre-compilation.** Done, see Shaders.
 6. **Aspect ratios 16:10, 21:9, 2.4:1, 32:9.** Done, see Aspect ratios. Left: the HUD at the edges of the screen.
-7. **Input.** Rebindable keyboard and mouse, controllers, and glyphs for the device in use: done, see Controls, with the mouse as a pointer. Left: the motion cursor on every frame, and a screen to rebind on instead of `alph.ini`.
+7. **Input.** Rebindable keyboard and mouse, controllers, and glyphs for the device in use: done, see Controls, with the mouse as a pointer and a page to rebind on. Left: the motion cursor on every frame.
 8. **Unlocked frame rate.** Works in the levels, see Frame rate. Left: the title scene and cutscenes, the water, bosses and the areas not tried.
 9. **Online co-op.** Works on one PC, see Online co-op. Left: two PCs, and long play.
 

@@ -284,9 +284,15 @@ int input_map_set_key(InputMap *m, int action, int slot, int key) {
 
 static int same_set(const uint8_t *a, int na, const uint8_t *b, int nb);
 
+#ifdef ALPH
+enum { PAD_ACTIONS = ACTION_COUNT };                       // the actions with gamepad inputs of their own
+#else
+enum { PAD_ACTIONS = B_SL_LEFT };
+#endif
+
 // Every action has its default gamepad buttons in layout.
 static int pads_at_defaults(const InputMap *m, int layout) {
-    for (int a = 0; a < B_SL_LEFT; a++) {
+    for (int a = 0; a < PAD_ACTIONS; a++) {
         uint8_t p[INPUT_PAD_BINDING_MAX], dp[INPUT_PAD_BINDING_MAX];
         int np = input_map_pads_of(m, a, layout, p, INPUT_PAD_BINDING_MAX);
         if (!same_set(p, np, dp, input_map_pads_of(&defaults, a, layout, dp, INPUT_PAD_BINDING_MAX))) return 0;
@@ -308,6 +314,17 @@ int input_map_set_pad(InputMap *m, int action, int layout, int pad) {
         if (n && mine[0] != pad && c < INPUT_PAD_BINDING_MAX) list[c++] = mine[0];
         pads_put(m, layout, other, list, c);
     }
+#ifdef ALPH   // an input can have two actions by default (the right stick's click): it leaves them all
+    for (int a = 0; a < ACTION_COUNT && other >= 0; a++) {
+        uint8_t list[INPUT_PAD_BINDING_MAX];
+        int had = input_map_pads_of(m, a, layout, list, INPUT_PAD_BINDING_MAX), c = 0;
+        if (a == action) continue;
+        for (int i = 0; i < had; i++)
+            if (list[i] != pad) list[c++] = list[i];
+        if (c == had) continue;
+        for (int l = 0; l < PAD_LAYOUT_COUNT; l++) pads_put(m, l, a, list, c);
+    }
+#endif
     uint8_t p = (uint8_t)pad;
     pads_put(m, layout, action, &p, pad != PAD_NONE);
     if (pads_at_defaults(m, layout)) {   // put back as it was: the layout setting moves the face buttons again
@@ -358,7 +375,7 @@ void input_map_line(const InputMap *m, int action, char *out, size_t n) {
     if (key_def) PUT("key:default");
     else
         for (int i = 0; i < nk; i++) PUT("%skey:%s", len ? ", " : "", key_names[k[i]]);
-    if (pad_def && action < B_SL_LEFT) PUT("%spad:default", len ? ", " : "");
+    if (pad_def && action < PAD_ACTIONS) PUT("%spad:default", len ? ", " : "");
     else if (!pad_def) {
         uint8_t p[INPUT_PAD_BINDING_MAX];
         int np = input_map_pads_of(m, action, PAD_LAYOUT_NINTENDO, p, INPUT_PAD_BINDING_MAX);

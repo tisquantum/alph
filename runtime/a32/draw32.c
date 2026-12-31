@@ -28,8 +28,15 @@ void draw32_point(float x, float y, float *ux, float *uy) { *ux = (x - left) / u
 
 void draw32_box(float x, float y, float w, float h, float round, uint32_t color) {
     x = left + x * unit, y = top + y * unit, w *= unit, h *= unit, round *= unit;
+    int in = (int)ceilf(round) + 1, x0 = (int)x + in, x1 = (int)(x + w) - in;   // from x0 to x1 only the upper and lower edges are soft
+    if (x0 < 0) x0 = 0;
+    if (x1 > to.w) x1 = to.w;
     for (int j = (int)y; j < (int)(y + h + 1); j++)
         for (int i = (int)x; i < (int)(x + w + 1); i++) {
+            if (i == x0 && x1 > x0 && j >= 0 && j < to.h && (float)j >= y + 1 && (float)j + 2 <= y + h) {
+                uint32_t *row = (uint32_t *)(to.pixels + (size_t)j * (size_t)to.pitch);
+                for (; i < x1; i++) row[i] = color;
+            }
             float dx = fabsf((float)i + .5f - x - w / 2) - w / 2 + round, dy = fabsf((float)j + .5f - y - h / 2) - h / 2 + round;
             float d = hypotf(dx > 0 ? dx : 0, dy > 0 ? dy : 0) + fminf(fmaxf(dx, dy), 0) - round;
             if (d < .5f) blend(i, j, color, d < -.5f ? 255 : (int)(255 * (.5f - d)));
