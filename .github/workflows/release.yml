@@ -1,0 +1,59 @@
+name: Release
+
+# Builds the release (tools/release_alph.py: no game content is needed or present) and publishes it for a tag v<VERSION>.
+# Started by hand it only builds, and keeps the zip with the run.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: The tag is the version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+      - run: pip install -r tools/requirements-alph.txt
+      - run: python tests/a32/extract.py
+      - run: python tests/a32/bindings.py
+      - run: python tools/release_alph.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: build/release/*.zip
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v v="## $GITHUB_REF_NAME" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          test -s notes.md
+          (cd release && sha256sum *.zip) | sed 's/^/    /' | (printf '\nSHA-256:\n\n'; cat) >> notes.md
+          gh release create "$GITHUB_REF_NAME" release/*.zip --verify-tag --title "Alph $GITHUB_REF_NAME" --notes-file notes.md

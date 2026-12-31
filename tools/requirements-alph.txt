@@ -1,0 +1,7 @@
+# What a release of Alph brings for its Python 3.14 (tools/release_alph.py): lz4 for recomp/nso.py and tools/shader_census.py,
+# cryptography (with cffi and pycparser) for tools/extract_alph.py, ziglang as the compiler.
+lz4==4.4.5
+cryptography==50.0.2
+cffi==2.1.1
+pycparser==3.11
+ziglang==0.17.1

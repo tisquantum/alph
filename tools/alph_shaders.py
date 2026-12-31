@@ -16,15 +16,16 @@ then and kept.
 All output is game data and stays in the build folder.
 """
 import argparse
+import ctypes
+import os
 import re
+import struct
 import subprocess
 import sys
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-
-import oead
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -39,12 +40,48 @@ PRIORITY = ((re.compile(r'CMCmn/(system|nw_shader|lyt|player|pikmin|map)/'), 0),
 SKINNED = {**prepare_shaders.DEFAULT, 'attr': {'5': 'uint'}}   # the model shaders read bone numbers from input 5
 
 
+LIBRARY = 'ALPH_YAZ0'                                           # environment: tools/yaz0.c as a DLL, for the worker processes
+_library = None
+
+
+def build_library(out):
+    dll = out / 'yaz0.dll'
+    source = ROOT / 'tools' / 'yaz0.c'
+    if not dll.is_file() or dll.stat().st_mtime < source.stat().st_mtime:
+        subprocess.run([sys.executable, '-m', 'ziglang', 'cc', '-O2', '-shared', str(source), '-o', str(dll)], check=True)
+    os.environ[LIBRARY] = str(dll)
+
+
+def yaz0(data):
+    global _library
+    if _library is None:
+        _library = ctypes.CDLL(os.environ[LIBRARY]).yaz0
+        _library.restype, _library.argtypes = ctypes.c_size_t, [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+    size = int.from_bytes(data[4:8], 'big')
+    out = ctypes.create_string_buffer(size)
+    if _library(data, len(data), out, size) != size:
+        raise ValueError('damaged Yaz0 data')
+    return out.raw
+
+
+def sarc(data):
+    """The files of a SARC archive: a header, a table of nodes (hash, name, start, end) and the data."""
+    order = '<' if data[6:8] == b'\xff\xfe' else '>'
+    header, start = struct.unpack_from(order + 'H', data, 4)[0], struct.unpack_from(order + 'I', data, 12)[0]
+    if data[header:header + 4] != b'SFAT':
+        raise ValueError('damaged SARC archive')
+    size, count = struct.unpack_from(order + 'HH', data, header + 4)
+    for i in range(count):
+        first, last = struct.unpack_from(order + 'II', data, header + size + 16 * i + 8)
+        yield data[start + first:start + last]
+
+
 def shaders_in(data, found):
     if data[:4] == b'Yaz0':
-        data = bytes(oead.yaz0.decompress(data))
+        data = yaz0(data)
     if data[:4] == b'SARC':
-        for member in oead.Sarc(data).get_files():
-            shaders_in(bytes(member.data), found)
+        for member in sarc(data):
+            shaders_in(member, found)
         return
     if data[:4] == b'BAHS':
         for key, stage, control, code in sharcb_shaders(data, [0], (0x7d1,)):
@@ -62,7 +99,7 @@ def read_file(path):
     found = {}
     try:
         shaders_in(Path(path).read_bytes(), found)
-    except (ValueError, RuntimeError) as e:
+    except (ValueError, struct.error) as e:
         return found, str(e)
     return found, None
 
@@ -98,11 +135,11 @@ def main():
     ap.add_argument('--out', type=Path, default=ROOT / 'build' / 'pikmin3', help='folder of alph.exe')
     ap.add_argument('--no-run', action='store_true', help='write the seed files only')
     a = ap.parse_args()
-    start = time.monotonic()
+    start, out = time.monotonic(), a.out.resolve()
+    build_library(out)
     shaders = inventory(a.romfs, a.exefs)
     print(f'{len(shaders)} shaders ({dict(Counter(s["stage"] for s in shaders.values()))}) read in '
           f'{time.monotonic() - start:.0f} s', flush=True)
-    out = a.out.resolve()
     variants = [(key, prepare_shaders.DEFAULT) for key in sorted(shaders)]
     variants += [(key, SKINNED) for key in sorted(shaders) if shaders[key]['model'] and shaders[key]['stage'] == 'vs']
     count = prepare_shaders.write_seed(out, shaders, variants, {k: s['priority'] for k, s in shaders.items()})

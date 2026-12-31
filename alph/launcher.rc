@@ -1,0 +1,3 @@
+/* The icon, and a manifest: the task dialogs need version 6 of the common controls. */
+1 ICON "../runtime/a32/alph.ico"
+1 24 "launcher.manifest"

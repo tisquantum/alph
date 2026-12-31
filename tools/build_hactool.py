@@ -3,10 +3,12 @@
 Fetches the pinned commit into toolchain/src/hactool, resets it (local changes and build output there are discarded),
 applies portable.patch (MacNativeGames' Windows-relevant changes) and unicode.patch (ours), and builds a static exe
 with MSYS2 UCRT64 gcc; mbedtls comes with hactool's tree. The exe and hactool's LICENSE go to toolchain/hactool, where
-tools/extract.py and tools/make_release.py take them. Run with .venv. On Linux: the system's cc and make build
+tools/extract.py and tools/release_alph.py take them. Run with .venv. On Linux: the system's cc and make build
 toolchain/hactool/hactool (unicode.patch only adds a Windows manifest, under EXEEXT .exe).
 
-  python tools/build_hactool.py [--src DIR] [--out DIR]
+--zig builds it with the ziglang wheel instead, which needs no MSYS2 (Alph's release, tools/release_alph.py).
+
+  python tools/build_hactool.py [--src DIR] [--out DIR] [--zig]
 """
 
 import argparse
@@ -47,14 +49,27 @@ def fetch(src):
     git(src, 'clean', '-q', '-fdx')
 
 
+def zig_build(src):
+    """What the Makefiles build, in one command. mbedtls's debug and test sources are not among its library's."""
+    zig = [sys.executable, '-m', 'ziglang']
+    subprocess.run([*zig, 'rc', '--', str(src / 'hactool.rc'), str(src / 'hactool.res')], check=True, cwd=src)
+    defines = ['_BSD_SOURCE', '_POSIX_SOURCE', '_POSIX_C_SOURCE=200112L', '_DEFAULT_SOURCE', '__USE_MINGW_ANSI_STDIO=1',
+               '_FILE_OFFSET_BITS=64']
+    sources = sorted(src.glob('*.c')) + sorted((src / 'mbedtls' / 'library').glob('*.c'))
+    subprocess.run([*zig, 'cc', '-O2', '-w', '-std=gnu11', '-fno-sanitize=all', *(f'-D{d}' for d in defines),
+                    f'-I{src / "mbedtls" / "include"}', *map(str, sources), str(src / 'hactool.res'), '-lbcrypt', '-lws2_32',
+                    '-o', str(src / EXE)], check=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--src', type=Path, default=ROOT / 'toolchain' / 'src' / 'hactool', help='source checkout')
     ap.add_argument('--out', type=Path, default=ROOT / 'toolchain' / 'hactool', help='where hactool(.exe) goes')
     ap.add_argument('--cc', help='Linux: the C compiler command for hactool and its bundled mbedtls, for example '
                                  '"clang --sysroot=DIR" (tools/make_release_linux.py); default cc')
+    ap.add_argument('--zig', action='store_true', help='Windows: build with the ziglang wheel instead of MSYS2')
     args = ap.parse_args()
-    if WIN and not MSYS_BASH.is_file():
+    if WIN and not args.zig and not MSYS_BASH.is_file():
         sys.exit(f'{MSYS_BASH} not found: install MSYS2 with the UCRT64 gcc and make (docs/building.md)')
     if not WIN and not (shutil.which('make') and (args.cc or shutil.which('cc'))):
         sys.exit('make and cc not found: install a C compiler and make (docs/building.md)')
@@ -63,6 +78,9 @@ def main():
     fetch(src)
     for p in PATCHES:
         git(src, 'apply', '--whitespace=nowarn', str(p))
+    if args.zig:
+        zig_build(src)
+        return finish(src, out)
     config = CONFIG_MK.replace('CC = cc\n', f'CC = {args.cc}\n') if args.cc else CONFIG_MK
     (src / 'config.mk').write_text(config, encoding='utf-8', newline='\n')
 
@@ -77,6 +95,10 @@ def main():
     if r.returncode:
         sys.exit(f'make failed ({r.returncode}); log: {src / "build.log"}')
 
+    finish(src, out)
+
+
+def finish(src, out):
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src / EXE, out / EXE)
     shutil.copy2(src / 'LICENSE', out / 'LICENSE')
