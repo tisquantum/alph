@@ -1,6 +1,6 @@
 // Online co-op: two machines run the same game in lockstep (kernel32.c, kern32_lockstep) and send each other nothing but
 // what their players press. This file is the connection: UDP, straight between the two or through a relay that hands
-// packets on (tools/alph_relay.py), for players who cannot open a port.
+// packets on (relay/alph_relay.py), so that nobody has to open a port.
 //
 // Setting up: the joiner asks for the session, which the host sends in pieces: its settings, the date and its save, so
 // that both start from the same state. In play each step's input is meant for the step `delay` later, and a packet
@@ -15,6 +15,7 @@
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <unistd.h>
 typedef int SOCKET;
 #define INVALID_SOCKET (-1)
 #endif
@@ -32,13 +33,21 @@ typedef int SOCKET;
 #define MAX_SESSION (4u << 20)
 #define HISTORY 1024                                       // steps kept; a power of two
 #define MAX_REPEAT 64                                      // inputs in one packet
-enum { T_REGISTER, T_ASK, T_PIECE, T_START, T_INPUT, T_BYE, T_REFUSE };   // T_REGISTER is for the relay alone
+enum { T_REGISTER, T_ASK, T_PIECE, T_START, T_INPUT, T_BYE, T_REFUSE, T_RELAY, T_LIST, T_LISTED };   // T_REGISTER and T_LIST are for the relay, T_RELAY and T_LISTED from it
+enum { CHECK, READY, NO_ROOM, FULL, BUSY };                // what the relay says to T_REGISTER
 
 #pragma pack(push, 1)
 typedef struct { uint32_t magic; uint8_t protocol, type, player, zero; char room[16]; } Header;
 typedef struct { Header h; uint8_t game[32]; uint32_t at; } Ask;             // at: bytes of the session it has
 typedef struct { Header h; uint32_t at, total; uint8_t data[PIECE]; } Piece;
 typedef struct { Header h; uint32_t delay; } Start;
+typedef struct { Header h; uint64_t cookie, who; } Register;                 // cookie: the relay's last one; who: this player
+typedef struct { char version[8]; uint8_t wants; char name[16]; } Notice;     // what the relay's list says of a host's game
+typedef struct { Register r; Notice n; } Advertise;
+typedef struct { Header h; uint64_t cookie; uint32_t status; } Relayed;
+typedef struct { Register r; uint32_t from; } List;
+typedef struct { char room[16]; Notice n; uint16_t minutes; } Listing;
+typedef struct { Relayed r; uint16_t total, n; Listing game[24]; } Listed;
 typedef struct { uint32_t buttons; int16_t stick[4]; } Wire;
 typedef struct { Header h; uint32_t confirmed, check_step; uint64_t check; uint32_t first, n; Wire input[MAX_REPEAT]; } Input;
 #pragma pack(pop)
@@ -50,6 +59,11 @@ static int have_peer, relayed;
 static char room[16];
 static int me;                                             // 0 the host, player 1; 1 the joiner
 static uint8_t game[32];
+static uint64_t cookie, who, register_next;                // for the relay
+static int status = -1;                                    // its last answer
+static Notice notice;                                      // the host's, when anybody may join
+static int (*tick)(int state);                             // the start screen's, NULL without one
+static const char *trouble;                                // why the session did not come about
 
 static PlatMutex mu = PLAT_MUTEX_INIT;                     // all below
 static PlatCond news = PLAT_COND_INIT;
@@ -69,6 +83,15 @@ static void send_bytes(const void *p, size_t n) {
     if (have_peer) sendto(sock, p, (int)n, 0, (const struct sockaddr *)&peer, sizeof peer);
 }
 static void send_header(int type) { Header h = header(type); send_bytes(&h, sizeof h); }
+
+// Asks the relay for this player's place, and again every second: a router may have given the connection a new port, or
+// the relay may have started again.
+static void keep_place(uint64_t now) {
+    if (!relayed || now < register_next) return;
+    Advertise a = {{header(T_REGISTER), cookie, who}, notice};
+    send_bytes(&a, notice.name[0] ? sizeof a : sizeof a.r);
+    register_next = now + (status == READY ? 1000000000 : 300000000);
+}
 
 static int same(const struct sockaddr_in6 *a, const struct sockaddr_in6 *b) {
     return a->sin6_port == b->sin6_port && !memcmp(&a->sin6_addr, &b->sin6_addr, sizeof a->sin6_addr);
@@ -90,6 +113,15 @@ static int receive(void *p, size_t size, int ms, struct sockaddr_in6 *from) {
         const Header *h = p;
         if (n < (int)sizeof *h || h->magic != MAGIC || h->player == me || memcmp(h->room, room, sizeof room)) continue;
         if (have_peer && !same(from, &peer)) continue;
+        if (h->type == T_RELAY) {
+            const Relayed *r = p;
+            if (!relayed || n < (int)sizeof *r) continue;
+            int fresh = cookie != r->cookie, was = status;
+            cookie = r->cookie, status = (int)r->status;
+            if (status == CHECK && fresh) register_next = 0, keep_place(plat_now_ns());
+            if (was != status) return 0;                   // the caller looks at it
+            continue;
+        }
         if (h->protocol != NET32_PROTOCOL) {
             if (h->type == T_ASK) send_header(T_REFUSE);
             rt32_log("online: the other side has another version of Alph (protocol %u, this one %u)", h->protocol, NET32_PROTOCOL);
@@ -117,12 +149,12 @@ static int resolve(const char *where, uint16_t port, struct sockaddr_in6 *out) {
     return 1;
 }
 
-static void open_socket(uint16_t port) {
+static SOCKET new_socket(uint16_t port) {
 #ifdef _WIN32
     WSADATA w;
     if (WSAStartup(MAKEWORD(2, 2), &w)) rt32_fatal("online: Windows Sockets do not start");
 #endif
-    sock = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    SOCKET sock = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
     int off = 0;
     setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&off, sizeof off);
 #ifdef _WIN32
@@ -133,25 +165,50 @@ static void open_socket(uint16_t port) {
     struct sockaddr_in6 any = {.sin6_family = AF_INET6, .sin6_port = htons(port), .sin6_addr = in6addr_any};
     if (sock == INVALID_SOCKET || bind(sock, (struct sockaddr *)&any, sizeof any))
         rt32_fatal("online: UDP port %u is in use", port);
+    return sock;
 }
 
 // ---- setting up
-static void host_wait(const uint8_t *session, uint32_t size) {
-    uint64_t next = 0, asked = 0, best = UINT64_MAX;
+static int failed(const char *why) {                       // the start screen says it; without one the game ends
+    if (!tick) notice32_fatal(why);
+    trouble = why;
+    return 0;
+}
+static int cancelled(int state) {
+    if (!tick || !tick(state)) return 0;
+    trouble = "";
+    return 1;
+}
+// 1: the relay has a place for this player
+static int placed(uint64_t begun) {
+    if (!relayed || status == READY) return 1;
+    if (status == FULL) return failed(me ? "Somebody has already joined this game" : "This code is in use");
+    if (status == BUSY) return failed("The relay is busy. Try again in a minute");
+    if (status == NO_ROOM) return failed("There is no game with this code");
+    if (plat_now_ns() - begun > 10000000000ull) return failed("The relay does not answer");
+    return 0;
+}
+static int host_wait(const uint8_t *session, uint32_t size) {
+    uint64_t begun = plat_now_ns(), asked = 0, best = UINT64_MAX;
     rt32_log("online: waiting for the other player");
-    notice32("Waiting for the other player to join", 0);
+    if (!tick && !relayed) notice32("Waiting for the other player to join", 0);
     for (;;) {
         uint8_t in[2048];
         struct sockaddr_in6 from;
         uint64_t now = plat_now_ns();
-        if (relayed && now >= next) send_header(T_REGISTER), next = now + 1000000000;
-        int n = receive(in, sizeof in, 200, &from);
+        keep_place(now);
+        if (cancelled(!relayed || status == READY ? NET32_OPEN : NET32_CONNECTING)) return 0;
+        int n = receive(in, sizeof in, tick ? 15 : 200, &from);
+        if (!placed(begun)) {
+            if (trouble) return 0;
+            continue;
+        }
         const Ask *a = (const Ask *)in;
         if (n < (int)sizeof *a || a->h.type != T_ASK) continue;
         if (!have_peer) peer = from, have_peer = 1;
         if (memcmp(a->game, game, sizeof game)) {
             rt32_log("online: the other player has another version of the game");
-            notice32("A player with another version of the game tried to join", 0);
+            if (!tick) notice32("A player with another version of the game tried to join", 0);
             send_header(T_REFUSE);
             if (!relayed) have_peer = 0;
             continue;
@@ -177,7 +234,7 @@ static void host_wait(const uint8_t *session, uint32_t size) {
         notice32("The other player is here", 4);
         Start s = {header(T_START), delay};
         for (int i = 0; i < 3; i++) send_bytes(&s, sizeof s);
-        return;
+        return 1;
     }
 }
 
@@ -186,26 +243,33 @@ static uint8_t *join_wait(uint32_t *size) {
     uint32_t at = 0, total = 0;
     uint64_t next = 0, begun = plat_now_ns();
     rt32_log("online: asking the host for the game");
-    notice32("Looking for the host", 0);
+    if (!tick) notice32("Looking for the host", 0);
     for (;;) {
         uint8_t in[2048];
         struct sockaddr_in6 from;
         uint64_t now = plat_now_ns();
-        if (now >= next) {
+        keep_place(now);
+        if (cancelled(total ? NET32_LOADING : NET32_CONNECTING)) return free(session), NULL;
+        if (now >= next && (!relayed || status == READY)) {
             Ask a = {header(T_ASK), {0}, at};
             memcpy(a.game, game, sizeof game);
             send_bytes(&a, sizeof a);
             next = now + 250000000;
         }
-        int n = receive(in, sizeof in, 50, &from);
-        if (!n) {
-            if (plat_now_ns() - begun > 120000000000ull) notice32_fatal("The host does not answer");
+        int n = receive(in, sizeof in, tick ? 15 : 50, &from);
+        if (!placed(begun)) {
+            if (trouble) return free(session), NULL;
             continue;
         }
+        if (!n) {
+            if (plat_now_ns() - begun > (tick ? 30000000000ull : 120000000000ull) && !total) return failed("The host does not answer"), free(session), NULL;
+            continue;
+        }
+        begun = plat_now_ns();
         const Header *h = (const Header *)in;
         const Piece *p = (const Piece *)in;
         const Start *s = (const Start *)in;
-        if (h->type == T_REFUSE) notice32_fatal("The host has another version of the game or of Alph");
+        if (h->type == T_REFUSE) return failed("The host has another version of the game or of Alph"), free(session), NULL;
         if (h->type == T_PIECE && n > (int)offsetof(Piece, data)) {
             uint32_t bytes = (uint32_t)n - offsetof(Piece, data);
             if (p->total > MAX_SESSION || (total && p->total != total)) continue;
@@ -223,6 +287,75 @@ static uint8_t *join_wait(uint32_t *size) {
             return session;
         }
     }
+}
+
+// ---- the relay's list of games anybody may join. It has a socket of its own, open while the start screen shows the list.
+static SOCKET list = INVALID_SOCKET;
+static struct sockaddr_in6 list_at;
+static uint64_t list_cookie, list_next;
+static Net32Game listed[NET32_GAMES];
+static int list_n;
+
+static void close_socket(SOCKET s) {
+#ifdef _WIN32
+    closesocket(s);
+#else
+    close(s);
+#endif
+}
+static void list_ask(uint32_t from) {
+    List l = {{{MAGIC, NET32_PROTOCOL, T_LIST, 0, 0, {0}}, list_cookie, 0}, from};
+    sendto(list, (const char *)&l, sizeof l, 0, (const struct sockaddr *)&list_at, sizeof list_at);
+}
+int net32_list_open(const char *relay) {
+    net32_list_close();
+    list = new_socket(0);
+    list_cookie = 0, list_next = 0, list_n = 0;
+    if (resolve(relay, NET32_RELAY_PORT, &list_at)) return 1;
+    net32_list_close();
+    return 0;
+}
+void net32_list_close(void) {
+    if (list != INVALID_SOCKET) close_socket(list);
+    list = INVALID_SOCKET;
+}
+int net32_list(const Net32Game **games) {
+    if (list == INVALID_SOCKET) return -1;
+    uint64_t now = plat_now_ns();
+    if (now >= list_next) list_next = now + 2000000000, list_ask(0);
+    int got = -1;
+    for (;;) {
+        fd_set set;
+        FD_ZERO(&set);
+        FD_SET(list, &set);
+        struct timeval t = {0, 0};
+        if (select((int)list + 1, &set, NULL, NULL, &t) <= 0) break;
+        uint8_t in[2048];
+        struct sockaddr_in6 from;
+        socklen_t len = sizeof from;
+        int n = (int)recvfrom(list, (char *)in, sizeof in, 0, (struct sockaddr *)&from, &len);
+        const Listed *l = (const Listed *)in;
+        if (n < (int)sizeof l->r || !same(&from, &list_at) || l->r.h.magic != MAGIC || l->r.h.type != T_LISTED) continue;
+        if (l->r.status == CHECK) {
+            if (list_cookie != l->r.cookie) list_cookie = l->r.cookie, list_ask(0);
+            continue;
+        }
+        if (n < (int)offsetof(Listed, game) || l->n > 24 || n < (int)(offsetof(Listed, game) + l->n * sizeof(Listing))) continue;
+        list_n = 0;
+        for (int i = 0; i < l->n && list_n < NET32_GAMES; i++) {
+            const Listing *g = &l->game[i];
+            Net32Game *o = &listed[list_n++];
+            *o = (Net32Game){.wants = g->n.wants, .minutes = g->minutes, .total = l->total};
+            snprintf(o->room, sizeof o->room, "%.15s", g->room);
+            snprintf(o->version, sizeof o->version, "%.8s", g->n.version);
+            snprintf(o->name, sizeof o->name, "%.16s", g->n.name);
+            for (char *c = o->name; *c; c++) if (*c < 32 || *c > 126) *c = '?';
+            for (char *c = o->version; *c; c++) if (*c < 32 || *c > 126) *c = '?';
+        }
+        got = list_n;
+    }
+    *games = listed;
+    return got;
 }
 
 // ---- play
@@ -252,6 +385,7 @@ static void receiver(void *arg) {
         int n = receive(in, sizeof in, 15, &from);
         plat_mutex_lock(&mu);
         if (closing) { plat_mutex_unlock(&mu); return; }
+        keep_place(plat_now_ns());
         const Header *h = (const Header *)in;
         const Input *p = (const Input *)in;
         if (n) heard_ns = plat_now_ns();
@@ -338,27 +472,45 @@ void net32_stop(void) {
     plat_mutex_unlock(&mu);
 }
 
-uint8_t *net32_start(const Net32Options *o, const uint8_t id[32], const uint8_t *session, uint32_t size, uint32_t *got) {
-    uint8_t *theirs_session = NULL;
+const char *net32_trouble(void) { return trouble; }
+int net32_start(const Net32Options *o, const uint8_t id[32], const uint8_t *session, uint32_t size, uint8_t **got, uint32_t *got_size) {
     memcpy(game, id, sizeof game);
+    memset(room, 0, sizeof room);
     if (o->room) snprintf(room, sizeof room, "%s", o->room);
-    me = !o->host;
-    relayed = o->relay != NULL;
+    me = !o->host, relayed = o->relay != NULL, tick = o->tick, trouble = NULL;
+    have_peer = 0, cookie = 0, status = -1, register_next = 0;
+    if (!plat_random(&who, sizeof who)) who = plat_now_ns();
     if (relayed && !room[0]) rt32_fatal("online: a relay needs a room name (--room), the same for both players");
-    open_socket(o->host && !relayed ? o->port ? o->port : NET32_PORT : 0);
-    const char *to = relayed ? o->relay : o->join;
-    if (to) {
-        if (!resolve(to, relayed ? NET32_RELAY_PORT : NET32_PORT, &peer)) rt32_fatal("online: there is no computer named %s", to);
-        have_peer = 1;
+    memset(&notice, 0, sizeof notice);
+    if (o->host && o->name) {
+        memcpy(notice.name, o->name, strnlen(o->name, sizeof notice.name));
+        if (o->version) memcpy(notice.version, o->version, strnlen(o->version, sizeof notice.version));
+        notice.wants = (uint8_t)o->wants;
     }
-    if (o->host) {
+    sock = new_socket(o->host && !relayed ? o->port ? o->port : NET32_PORT : 0);
+    const char *to = relayed ? o->relay : o->join;
+    int ok = 1;
+    if (to) {
+        if (!resolve(to, relayed ? NET32_RELAY_PORT : NET32_PORT, &peer)) {
+            rt32_log("online: there is no computer named %s", to);
+            ok = failed(relayed ? "The relay was not found. Is this PC online?" : "There is no computer of that name");
+        }
+        have_peer = ok;
+    }
+    if (ok && o->host) {
         if (size > MAX_SESSION) rt32_fatal("online: the save is too large to send");
-        host_wait(session, size);
-    } else theirs_session = join_wait(got);
+        ok = host_wait(session, size);
+    } else if (ok) ok = (*got = join_wait(got_size)) != NULL;
+    if (!ok) {
+        for (int i = 0; i < 3 && relayed && status == READY; i++) send_header(T_BYE);
+        close_socket(sock);
+        sock = INVALID_SOCKET;
+        return 0;
+    }
     heard_ns = plat_now_ns();
     sent_to = got_to = confirmed = delay;                  // nobody presses anything in the first steps
     playing = 1;
     if (!plat_thread_spawn(receiver, NULL, "online", 0)) rt32_fatal("online: cannot start a thread");
     atexit(net32_stop);
-    return theirs_session;
+    return 1;
 }

@@ -2,6 +2,18 @@
 
 What each release brings. The release workflow publishes the part under a version's heading as that release's notes.
 
+## v0.4.0
+
+**Online co-op without addresses, ports or a command line.** Alph now starts with a screen, for keyboard, mouse and controller:
+
+- **Host for a friend** shows a six-character code, and **Join with a code** takes it.
+- **Host for everybody** lists your game under a name you choose, and **Find a game** shows who is waiting and what they want to play.
+- A relay passes the packets on, so nobody opens a port, and neither player sees the other's address. It is in the eastern United States: the further both of you are from it, the later the game answers.
+
+The player who joins gets a copy of the host's save. `start_screen = 0` in `alph.ini` skips the screen, `relay` names another relay ([run your own](https://github.com/tisquantum/alph/blob/main/relay/README.md)), and `--host` and `--join` still connect directly.
+
+Online, both players need the same version. An update compiles the game again.
+
 ## v0.3.1
 
 Fixes for what flickered above 30 frames a second, and for the title screen.

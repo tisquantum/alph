@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from . import Folders
 
@@ -36,6 +37,8 @@ def main(data, args):
     chosen = ini.is_file() and re.search(r'(?mi)^\s*fullscreen\s*=', ini.read_text(encoding='utf-8', errors='replace'))
     if env.get('RECOMPLAUNCHER_MODE') == 'bigpicture' and not chosen:
         env.setdefault('TOTK_FULLSCREEN', '1')
+    version = (Path(__file__).resolve().parents[1] / 'VERSION').read_text(encoding='utf-8').strip()
     with fresh_log(f.logs) as log:
-        return subprocess.run([str(f.exe), '--romfs', str(f.dump / 'romfs'), '--save', str(f.saves), str(f.game / 'code'), *args],
+        return subprocess.run([str(f.exe), '--romfs', str(f.dump / 'romfs'), '--save', str(f.saves), str(f.game / 'code'),
+                               '--start-screen', '--alph-version', version, *args],
                               cwd=f.game, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode

@@ -1,5 +1,4 @@
-// See text32.h. ASCII only: names of keys, and the notices of online play.
-#ifndef _WIN32
+// See text32.h. ASCII only: names of keys, the notices of online play and the start screen.
 #include <math.h>
 #include <stdlib.h>
 
@@ -52,6 +51,3 @@ void text32_draw(uint8_t *cover, int w, int h, const char *t, float x, float bas
         stbtt_FreeBitmap(g, NULL);
     }
 }
-#else
-typedef int text32_unused;
-#endif

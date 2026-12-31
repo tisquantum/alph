@@ -125,12 +125,20 @@ The game writes its buttons as characters of two picture fonts (`picture_font`, 
 
 Two players on two PCs play the story in co-op or a bingo battle, each with a whole screen. Both need their own dump, the same build of Alph and the same version of the game.
 
+The start screen (`start32.c`, shown with `--start-screen`, which `alph/play.py` passes) hosts and joins; the command line can too:
+
 ```powershell
-build\pikmin3\alph.exe --romfs <dump>\romfs --host                              # player 1; UDP port 35100, --port N for another
-build\pikmin3\alph.exe --romfs <dump>\romfs --join <the host's address>         # player 2; --join NAME, IPv4 or IPv6
+build\pikmin3\alph.exe --romfs <dump>\romfs --host-online                       # player 1; shows the code
+build\pikmin3\alph.exe --romfs <dump>\romfs --join-online <code>                # player 2
+build\pikmin3\alph.exe --romfs <dump>\romfs --host                              # without a relay: UDP port 35100, --port N for another
+build\pikmin3\alph.exe --romfs <dump>\romfs --join <the host's address>         # NAME, IPv4 or IPv6
 ```
 
-Over the internet the host has to open the port in their router. Where that is not possible, run `tools/alph_relay.py` (Python 3, nothing else) on a machine both can reach. It passes the packets of a room from one player to the other, and both start the game with `--relay <its address> --room <any name>`, one of them with `--host` as well.
+The first two go through a relay (`relay/alph_relay.py`), the one named by `relay` in `alph.ini` or else `piks3.fly.dev`. It passes the packets of a room from one player to the other, so no port has to be open. The code is the room's name, drawn at random by the host: six of 28 characters, 480 million codes, and the relay answers 20 wrong ones a minute from an address. `--relay <address> --room <any name>`, for one of the two with `--host` as well, names both by hand. Without a relay the host has to open the port in their router.
+
+A host who wants anybody to join sends a notice along with the request for a place: a name, the version and what they would like to play. The relay lists the notices of hosts who are still alone and were heard from in the last seconds. `net32_list` asks for that list every two seconds while "Find a game" is open. What a joiner reads from the host is checked before use (`join_wait`, `unpack`, `plain_name`), as the host may be a stranger. The game itself still reads the host's save, which it was not made to distrust.
+
+The relay adds its distance: two players who are both 80 ms from it have a round trip of 160 ms, and input 4 steps ahead.
 
 The host's save, date and aspect ratio count for both; the joiner plays with a copy of that save, in `<save>-online`, and keeps their own as it is. Story co-op is chosen in the game's menus as with two controllers: the game sees both players' controllers on both machines. A line above the game says when it waits for the other player. After 30 seconds without a word from the joiner the host's game goes on alone; without the host the joiner's ends. Play then goes on from the host's last save, with both starting again.
 
@@ -214,4 +222,4 @@ Decisions (AI, timers, spawns, the day's clock) stay at 30 steps a second, and t
 
 Online play adds a rule: two machines stepping at different rates compute different games. So in a session the steps stay whole, 30 a second, and what a machine computes between them for its own display is undone.
 
-Online co-op, built first at the game's own 30 steps, is described above. What is left there: the other player's view is drawn and then not shown, which costs the GPU time; and finding each other without an address or a relay.
+Online co-op, built first at the game's own 30 steps, is described above. What is left there: the other player's view is drawn and then not shown, which costs the GPU time.

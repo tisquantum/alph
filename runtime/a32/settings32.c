@@ -9,6 +9,7 @@
 #include "input_map.h"
 #include "platform/platform.h"
 #define CPU32_STATE_ONLY
+#include "net32.h"
 #include "services32.h"
 
 static const struct { uint8_t action; const char *what; } controls[] = {
@@ -43,6 +44,8 @@ void settings32_start(void) {                              // before anything re
           "# Resolution the game is drawn at, read at the start: 1 as on the console (1280x720), 2 for 2560x1440, 3 for\n"
           "# 3840x2160, 4 for 5120x2880. Wider or taller pictures have more\n#internal_resolution = 1\n"
           "# 1: start in full screen, borderless. F11 switches it in the game\n#fullscreen = 0\n"
+          "# 0: start the game at once, without the screen to play alone, host or join\n#start_screen = 1\n"
+          "# The server that passes the packets of online play on. Both players need the same (relay/README.md)\n#relay = " NET32_RELAY "\n"
           "# Frames shown a second, read at the start: 60, 90, 120, 144 or any other up to 1000. Without it the game's own\n"
           "# 30. Online each player has their own\n#frame_rate = 60\n"
           "# 1: the right stick moves the squad, as in Pikmin 1 and 2, and turns the camera while bind_SQUAD is held. 0: the\n"

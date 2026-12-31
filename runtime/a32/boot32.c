@@ -8,9 +8,11 @@
 #include <windows.h>
 #endif
 
+#include "cfg.h"
 #include "gfx32.h"
 #include "layout.h"
 #include "services32.h"
+#include "start32.h"
 #include "undo32.h"
 #include "net32.h"
 #include "platform/platform.h"
@@ -334,6 +336,9 @@ int main(int argc, char **argv) {
     uint64_t limit = 0;                                      // ms, 0 for none
     PlatThread *warm = NULL;
     Net32Options net = {0};
+    const char *version = "";
+    int start = 0;
+    static char code[16];
     char area[8] = "";
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace")) rt32_trace_svc = 1;
@@ -353,7 +358,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) plat_setenv("TOTK_INPUT_SCRIPT", argv[++i]);
         else if (!strcmp(argv[i], "--interval") && i + 1 < argc) nvn32_interval = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--profile") && i + 1 < argc) prof32_start(argv[++i], 15000);
-        else if (!strcmp(argv[i], "--host")) net.host = 1;
+        else if (!strcmp(argv[i], "--start-screen")) start = 1;
+        else if (!strcmp(argv[i], "--alph-version") && i + 1 < argc) version = argv[++i];
+        else if (!strcmp(argv[i], "--host-online")) start32_code(code), net.host = 1, net.relay = start32_relay(), net.room = code;
+        else if (!strcmp(argv[i], "--join-online") && i + 1 < argc) {
+            if (!start32_code_read(argv[++i], code)) notice32_fatal("An invite code has six letters and digits");
+            net.relay = start32_relay(), net.room = code;
+        } else if (!strcmp(argv[i], "--host")) net.host = 1;
         else if (!strcmp(argv[i], "--join") && i + 1 < argc) net.join = argv[++i];
         else if (!strcmp(argv[i], "--relay") && i + 1 < argc) net.relay = argv[++i];
         else if (!strcmp(argv[i], "--room") && i + 1 < argc) net.room = argv[++i];
@@ -372,7 +383,8 @@ int main(int argc, char **argv) {
         fputs("usage: alph --romfs DIR [--save DIR] [--gpu null] [--frames N [--shot FILE.png [--every M [--from L]]]]\n"
               "            [--input SCRIPT] [--interval N] [--profile FILE] [--seconds N] [--course mapA]\n"
               "            [--progress N] [--trace]\n"
-              "            [--host [--port N] | --join ADDRESS | --relay ADDRESS --room NAME [--host]]\n"
+              "            [--start-screen | --host-online | --join-online CODE]\n"
+              "            [--host [--port N] | --join ADDRESS | --relay ADDRESS --room NAME [--host]] [--alph-version V]\n"
               "            [--bare] [--kernel-test] [--dump DIR] [generated dir]\n"
               "       alph --prepare-shaders | --warm-shaders\n", stderr);
         return 2;
@@ -397,7 +409,22 @@ int main(int argc, char **argv) {
         nvn32_bind();
         gfx32_start(gpu);
         settings32_start();
-        if (net.host || net.join || net.relay) save = sync32_online(&net, game_id, save, area, &test_progress);
+        const char *wanted = cfg_get("TOTK_START_SCREEN"), *folder = save, *said = NULL;
+        if (net.host || net.join || net.relay) {
+            if (code[0] && net.host) {
+                char line[100];
+                snprintf(line, sizeof line, "Your invite code: %s", start32_code_show(code));
+                rt32_log("online: %s", line), notice32(line, 0);
+            }
+            save = sync32_online(&net, game_id, folder, area, &test_progress);
+        } else if (start && (!wanted || !*wanted || atoi(wanted))) {
+            do {
+                if (!start32(&net, version, said)) return 0;
+                save = net.relay ? sync32_online(&net, game_id, folder, area, &test_progress) : folder;
+                said = net32_trouble();
+            } while (!save);
+            start32_close();
+        }
         sync32_start();
         if (area[0]) rename_course(area);
         screen32_start(1);

@@ -132,10 +132,12 @@ const char *sync32_online(const Net32Options *o, const uint8_t id[32], const cha
         plat_fs_list(save, pack_file, &k);
         s.files = k.files;
         memcpy(k.p, &s, sizeof s);
-        net32_start(o, id, k.p, k.n, NULL);
+        int ok = net32_start(o, id, k.p, k.n, NULL, NULL);
         free(k.p);
+        if (!ok) return NULL;
     } else {
-        uint8_t *p = net32_start(o, id, NULL, 0, &n);
+        uint8_t *p;
+        if (!net32_start(o, id, NULL, 0, &p, &n)) return NULL;
         if (n < sizeof s) rt32_fatal("online: the host's session arrived damaged");
         memcpy(&s, p, sizeof s);
         s.course[sizeof s.course - 1] = 0;

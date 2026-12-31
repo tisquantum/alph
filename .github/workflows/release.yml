@@ -42,6 +42,7 @@ jobs:
       - run: pip install -r tools/requirements-alph.txt
       - run: python tests/a32/extract.py
       - run: python tests/a32/bindings.py
+      - run: python tests/a32/relay.py
       - run: python tools/release_alph.py
       - uses: actions/upload-artifact@v4
         with:

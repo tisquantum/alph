@@ -1,0 +1,25 @@
+# The relay on fly.io: README.md. One machine, never more: the two players of a game have to meet in the same one.
+app = "piks3"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+
+[processes]
+  # fly.io delivers UDP at this address of the machine alone
+  relay = "--bind fly-global-services --port 35101"
+
+[[services]]
+  processes = ["relay"]
+  protocol = "udp"
+  internal_port = 35101
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+  [[services.ports]]
+    port = 35101
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+
+[[restart]]
+  policy = "always"

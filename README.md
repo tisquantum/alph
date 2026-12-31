@@ -76,11 +76,16 @@ The rest, and how to rebind: [docs/alph.md](docs/alph.md#controls). `squad_stick
 
 ### Online co-op
 
-One player starts `Alph.exe --host`, the other `Alph.exe --join ADDRESS`, with the host's address. In RecompLauncher these go into the launch options. The host opens UDP port 35100 in their router; where that is not possible, `tools/alph_relay.py` passes the packets on. Then choose co-op in the game's menu. Both need the same version of Alph. [More](docs/alph.md#online-co-op)
+Alph starts with a screen to choose from:
+
+- **Host for a friend** shows a code of six letters and digits. Your friend chooses **Join with a code** and types it.
+- **Host for everybody** puts your game on a list, under a name you choose. **Find a game** shows that list, and who wants to play what.
+
+Then choose co-op in the game's menu. Nobody has to open a port: a small server, the relay, passes the packets on, and neither player sees the other's address. The joiner plays with a copy of the host's save. Both need the same version of Alph. You can [run a relay of your own](relay/README.md) or [connect directly](docs/alph.md#online-co-op). `start_screen = 0` in `alph.ini` skips the screen.
 
 ### Updating
 
-Unpack the new version over the old one, or let RecompLauncher do it. The `data` folder with your save and settings stays, and the first start builds what has changed. Alph never looks for updates or connects anywhere by itself.
+Unpack the new version over the old one, or let RecompLauncher do it. The `data` folder with your save and settings stays, and the first start builds what has changed. Alph never looks for updates, and connects to the relay only when you host, join or look for a game.
 
 ## Building from source
 

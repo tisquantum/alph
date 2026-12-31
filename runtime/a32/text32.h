@@ -1,4 +1,4 @@
-// Text without the system's help, for hosts other than Windows (text32.c): Roboto, one byte of coverage a pixel.
+// Text without the system's help: for the start screen, and for all else on hosts other than Windows (text32.c): Roboto, one byte of coverage a pixel.
 #pragma once
 #include <stdint.h>
 

@@ -119,6 +119,16 @@ Many rows below are developer tools that only act together with another setting 
 | `squad_stick` (default `0`) | Alph (*Pikmin 3 Deluxe*) only: `1` makes the right stick move the followers, and turn the camera while `bind_SQUAD` is held; `0` is the other way round ([alph.md](alph.md), "Moving the squad"). | Off online. TotK ignores it. | Safe |
 | `mouse_aim` (default `1`) | Alph only: the mouse moves the throw cursor, and the camera once the cursor is at its limit; `0` gives the mouse to the camera ([alph.md](alph.md), "Controls"). | Online it is always `0`. TotK ignores it. | Safe |
 
+## Online
+
+Alph (*Pikmin 3 Deluxe*) only; TotK ignores them. [alph.md](alph.md), "Online co-op".
+
+| Setting | What it does | Side effects | Safety |
+| --- | --- | --- | --- |
+| `player_name` | The name "Host for everybody" shows to other players, at most 16 letters, digits, spaces and `.-_`. The start screen saves the one last used. | Everybody who looks for a game sees it. | Safe |
+| `relay` (default `piks3.fly.dev`) | The server that passes the packets of online play on and lists the open games: a name or an address, with `:port` for another port than 35101. | Both players need the same one. | Safe |
+| `start_screen` (default `1`) | `0` starts the game at once, without the screen to play alone, host or join. | Online play is then left to the command line. | Safe |
+
 ## Paths and files
 
 | Setting | What it does | Effect of changing it | Safety |
