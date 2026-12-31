@@ -22,6 +22,7 @@
 #include "net32.h"
 #include "platform/platform.h"
 #include "services32.h"
+#include "undo32.h"
 
 static PlatMutex lock = PLAT_MUTEX_INIT;
 static const char *prefix, *dumps;
@@ -159,10 +160,16 @@ int sync32_input(int player, uint64_t *buttons, int32_t stick[4]) {   // 0: not 
     memcpy(stick, input[player].stick, sizeof input[player].stick);
     return 1;
 }
+int sync32_next_sticks(int player, int32_t was[4], int32_t now[4]) {
+    NetInput next;
+    if (!online || !net32_peek(step, player, &next)) return 0;
+    memcpy(was, input[player].stick, sizeof next.stick), memcpy(now, next.stick, sizeof next.stick);
+    return 1;
+}
 int sync32_player(void) { return online ? net32_me() : -1; }
 
 void sync32_random(Cpu32 *c) {                             // before sead::Random::getU32: r0 is the generator
-    if (!kern32_lockstep) return;
+    if (!kern32_lockstep || undo32_now()) return;
     sum = (sum ^ (ld_u32(c->r[0] + 12) ^ (uint64_t)c->r[14] << 32)) * 1099511628211ull;
     if (!prefix) return;
     uint32_t r[4] = {0, c->r[0], c->r[14], ld_u32(c->r[0] + 12)};
@@ -195,7 +202,7 @@ static void dump(uint32_t n) {
 }
 
 void sync32_step(void) {                                   // before player 1's controller is read
-    if (!kern32_lockstep) return;
+    if (!kern32_lockstep || undo32_now()) return;
     if (online) {
         NetInput local;
         net32_check(step + 1, sum ^ kern32_now_ns());

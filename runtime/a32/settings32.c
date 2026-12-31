@@ -44,7 +44,7 @@ void settings32_start(void) {                              // before anything re
           "# 3840x2160, 4 for 5120x2880. Wider or taller pictures have more\n#internal_resolution = 1\n"
           "# 1: start in full screen, borderless. F11 switches it in the game\n#fullscreen = 0\n"
           "# Frames shown a second, read at the start: 60, 90, 120, 144 or any other up to 1000. Without it the game's own\n"
-          "# 30. Online play is always at 30\n#frame_rate = 60\n"
+          "# 30. Online each player has their own\n#frame_rate = 60\n"
           "# 1: the right stick moves the squad, as in Pikmin 1 and 2, and turns the camera while bind_SQUAD is held. 0: the\n"
           "# other way round. Not in online play, as everything that moves the squad\n#squad_stick = 0\n"
           "# 1: the mouse moves the cursor, and the camera once the cursor can go no further. 0, and always in online play:\n"

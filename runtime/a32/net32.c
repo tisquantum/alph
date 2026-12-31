@@ -300,7 +300,9 @@ void net32_exchange(uint32_t step, const NetInput *local, NetInput both[2]) {
         if (now - begun > 30000000000ull && silent > 20000000000ull) gone = 1;
     }
     if (said && !gone) notice32(NULL, 0);
-    double ms = (double)(plat_now_ns() - begun) / 1e6;
+    uint64_t waited = plat_now_ns() - begun;
+    double ms = (double)waited / 1e6;
+    frame32_idle(waited);
     if (ms > 1) wait_ms += ms, waits++;
     both[me] = step < delay ? none : mine[step % HISTORY];
     both[!me] = got_to > step ? theirs[step % HISTORY] : none;
@@ -319,6 +321,13 @@ void net32_exchange(uint32_t step, const NetInput *local, NetInput both[2]) {
 }
 
 int net32_me(void) { return me; }
+int net32_peek(uint32_t step, int player, NetInput *in) {
+    plat_mutex_lock(&mu);
+    int known = !gone && step >= delay && step < (player == me ? sent_to : got_to);
+    if (known) *in = player == me ? mine[step % HISTORY] : theirs[step % HISTORY];
+    plat_mutex_unlock(&mu);
+    return known;
+}
 
 void net32_stop(void) {
     if (sock == INVALID_SOCKET) return;

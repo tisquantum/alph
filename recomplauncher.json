@@ -47,7 +47,7 @@
   "settings": [
     {
       "id": "frame_rate", "label": "Frame Rate", "group": "Picture",
-      "help": "Real frames, not interpolated. The console shows 30. Online play is always at 30.",
+      "help": "Real frames, not interpolated. The console shows 30. Online each player has their own.",
       "choices": [
         { "label": "30", "set": { "frame_rate": "30" } },
         { "label": "60", "set": { "frame_rate": "60" } },

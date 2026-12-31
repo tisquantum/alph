@@ -263,7 +263,7 @@ class Lift:
             p = f'({ct} *)(uintptr_t){a}'
             if load:
                 return self.setr(rd, f'__atomic_load_n({p}, __ATOMIC_SEQ_CST)')
-            return f'__atomic_store_n({p}, ({ct}){self.r(rt)}, __ATOMIC_SEQ_CST);'
+            return f'A32_KEEP({a}); __atomic_store_n({p}, ({ct}){self.r(rt)}, __ATOMIC_SEQ_CST);'
         if load:
             if t == 'u64':
                 return f'{{ uint64_t v = ldex_u64(c, {a}); c->r[{rd}] = (uint32_t)v; ' \

@@ -11,9 +11,10 @@
 #include "input.h"
 #include "platform/platform.h"
 #include "services32.h"
+#include "undo32.h"
 
 enum { STYLE_FULL_KEY = 1, HANDLE_FULL_KEY = 3, SIX_AXIS_FULL_KEY = 0x20003 };
-#define PTR(a) ((void *)(uintptr_t)(a))
+#define PTR(a) undo32_at(a, 0x400)
 static uint64_t samples;
 
 static int player_2;                                       // the dialog has let them in

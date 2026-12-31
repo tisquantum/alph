@@ -3,6 +3,10 @@
 // layouts. Nothing is interpolated: each frame runs the game's own code with a shorter step. What the game decides (what
 // a creature does, timers, a button pressed) stays with the whole step, so that the game plays the same at any rate.
 //
+// In lockstep (sync32.c) two machines have to compute the same steps, whatever each of them shows. There a step is whole,
+// as at 30 frames a second, and the frames after it are undone before the next (undo32.c), so each machine has its own
+// rate.
+//
 // frame32_calc runs before the game's step and says whether this frame is one. If not, it calls the parts itself. The
 // other functions are called from inside the game's code (HOOKS in recomp/a32/screen.py says where), to turn an amount
 // for a step into one for the frame or to note what the frames between are to do again.
@@ -14,6 +18,7 @@
 #include "input.h"
 #include "runtime32.h"
 #include "services32.h"
+#include "undo32.h"
 
 #define MAIN 0x02000000u
 static int more;                                    // more frames are shown than the game has steps
@@ -28,14 +33,14 @@ double frame32_rate(void) {
     if (hz < 0) {
         const char *v = cfg_get("TOTK_FRAME_RATE");
         hz = v ? atof(v) : 0;
-        if (hz < 31 || hz > 1000 || kern32_lockstep) hz = 0;
+        if (hz < 31 || hz > 1000) hz = 0;
     }
     return hz;
 }
 static int off;                                     // this frame is not a whole step of the game
 static void compare(int after);
 static uint32_t cameras; static int own_cameras;
-static float *at(uint32_t a) { return (float *)(uintptr_t)a; }
+static float *at(uint32_t a) { return undo32_at(a, 0x400); }
 // The part of a way covered in this frame when a whole step covers k of what is left.
 static float part(float k) { return f == 1 ? k : k >= 1 ? 1 : k <= 0 ? 0 : 1 - powf(1 - k, f); }
 void frame32_cameras(Cpu32 *c) { cameras = c->r[0]; own_cameras = 1; }
@@ -49,7 +54,34 @@ int frame32_chase(Cpu32 *c) {
     float x = p[2] + (v == most ? d * part(p[15]) : v * f), whole = p[1] - p[0];
     p[2] = x;
     if (whole != 0 && fabsf((x - p[0]) / whole) <= *at(MAIN + 0x9e5da4)) return 1;
-    p[2] = p[3] = p[1]; p[10] = p[11] = 1; p[14] = 0; *(uint8_t *)(uintptr_t)(a + 16) = 1;
+    p[2] = p[3] = p[1]; p[10] = p[11] = 1; p[14] = 0; *(uint8_t *)undo32_at(a + 16, 1) = 1;
+    return 1;
+}
+// The same for a point and a direction: +0x5C the gain of speed a step, +0x68 the speed (a point has three of each), +0x74
+// the part of the way that is the most in a step. The game's code does it with these as they are for the frame.
+static int chase(Cpu32 *c, uint32_t code, int n) {
+    static _Thread_local int inside;
+    if (f == 1 || inside) return 0;
+    uint32_t a = c->r[0], lr = c->r[14]; float *p = at(a), gain[3], most = p[29];
+    memcpy(gain, p + 23, sizeof gain);
+    for (int i = 0; i < n; i++) p[23 + i] *= f * f, p[26 + i] *= f;
+    p[29] = part(most);
+    inside = 1; rt32_call(c, MAIN + code, a, 0, 0, 0); inside = 0;
+    for (int i = 0; i < n; i++) p[23 + i] = gain[i], p[26 + i] /= f;
+    p[29] = most;
+    c->r[0] = a; c->r[14] = lr;
+    return 1;
+}
+int frame32_chase_point(Cpu32 *c) { return chase(c, 0x9e5da8, 3); }
+int frame32_chase_turn(Cpu32 *c) { return chase(c, 0x9e5f7c, 1); }
+int frame32_filter_point(Cpu32 *c) {                // +0x38 and +0x50 the parts of the way in a step, +0x30 is there
+    static _Thread_local int inside;
+    if (f == 1 || inside) return 0;
+    uint32_t a = c->r[0], lr = c->r[14]; float *p = at(a), shown = p[14], followed = p[20];
+    p[14] = part(shown), p[20] = part(followed);
+    inside = 1; rt32_call(c, MAIN + 0xa38114, a, 0, 0, 0); inside = 0;
+    p[14] = shown; if (!ld_u8(a + 0x30)) p[20] = followed;
+    c->r[0] = a; c->r[14] = lr;
     return 1;
 }
 int frame32_filter(Cpu32 *c) {                      // +0 from, +4 to, +8 shown, +0xC followed
@@ -65,7 +97,7 @@ int frame32_filter(Cpu32 *c) {                      // +0 from, +4 to, +8 shown,
         p[2] = p[3] = p[1];
         p[10] = p[11] = 1;
         p[14] = 0;
-        *(uint8_t *)(uintptr_t)(a + 16) = 1;
+        *(uint8_t *)undo32_at(a + 16, 1) = 1;
     }
     return 1;
 }
@@ -81,7 +113,7 @@ int frame32_turn(Cpu32 *c) {
     p[22] = b; c->f32[0] = b; rt32_call(c, MAIN + 0x9e5708, a + 0x18, a, a + 0x24, 0);
     if (b > *at(MAIN + 0x9e6a64)) {
         memcpy(p + 6, p + 3, 12); memcpy(p + 9, p + 3, 12); p[20] = p[21] = 1;
-        rt32_call(c, MAIN + 0x9e5cb8, a, 0, 0, 0); *(uint8_t *)(uintptr_t)(a + 0x30) = 1;
+        rt32_call(c, MAIN + 0x9e5cb8, a, 0, 0, 0); *(uint8_t *)undo32_at(a + 0x30, 1) = 1;
     }
     c->r[0] = a; c->r[14] = lr;
     return 1;
@@ -91,7 +123,7 @@ int frame32_water(Cpu32 *c) { (void)c; return off; }
 void frame32_physics(Cpu32 *c) {
     world = c->r[0]; own = 1;
     if (more && !off) compare(0);
-    float dt = 1.0f / 30 * f; memcpy((void *)(uintptr_t)(world + 0x230), &dt, 4);
+    float dt = 1.0f / 30 * f; memcpy(undo32_at((world + 0x230), 16), &dt, 4);
 }
 // ---- creatures: poses and matrices on every frame
 static uint32_t creatures;
@@ -107,8 +139,8 @@ int frame32_marks(Cpu32 *c) {
     if (!m || (how != 1 && how != 2)) return 1;
     float at[3];                                                 // of a 4x4 matrix by columns, or a 3x4 one by rows
     for (int i = 0; i < 3; i++) at[i] = how == 1 ? m[12 + i] : m[4 * i + 3];
-    if (o[0x3b4 / 4]) memcpy((void *)(uintptr_t)(o[0x3b4 / 4] + 8), at, 12);
-    if (o[0x3c0 / 4]) memcpy((void *)(uintptr_t)(o[0x3c0 / 4] + 8), at, 12);
+    if (o[0x3b4 / 4]) memcpy(undo32_at((o[0x3b4 / 4] + 8), 16), at, 12);
+    if (o[0x3c0 / 4]) memcpy(undo32_at((o[0x3c0 / 4] + 8), 16), at, 12);
     return 1;
 }
 void frame32_moves(Cpu32 *c) { (void)c; moving = 1; }
@@ -123,7 +155,7 @@ enum { ENDED = 1, TOLD = 7, WAITS = 28 };
 enum { BEFORE_STEP, AFTER_STEP, BEFORE_FRAME };
 static void told(uint32_t a, int when, uint32_t before[256], int *k) {
     for (uint32_t p = ld_u32(a + 8); p != a + 4; p = ld_u32(p + 4)) {
-        uint32_t *w = (uint32_t *)(uintptr_t)(p + 0x28);
+        uint32_t *w = (uint32_t *)undo32_at(p + 0x28, 4);
         if (when == BEFORE_STEP) { if (*at(p + 0x20) != 0) *w &= ~((uint32_t)ENDED << WAITS); }   // started again since
         else if (when == AFTER_STEP) *w = (*w | (*w >> WAITS & TOLD)) & ~((uint32_t)TOLD << WAITS);
         else if (*k < 256) before[(*k)++] = *w & TOLD;
@@ -135,7 +167,7 @@ static void told(uint32_t a, int when, uint32_t before[256], int *k) {
 }
 static void put_off(uint32_t a, const uint32_t before[256], int *k) {   // after a frame between: as the step left it
     for (uint32_t p = ld_u32(a + 8); p != a + 4; p = ld_u32(p + 4)) {
-        uint32_t *w = (uint32_t *)(uintptr_t)(p + 0x28);
+        uint32_t *w = (uint32_t *)undo32_at(p + 0x28, 4);
         if (*k < 256) *w = (*w & ~(uint32_t)TOLD) | (*w & TOLD) << WAITS | before[(*k)++];
     }
     for (uint32_t p = ld_u32(a + 0x2c); p != a + 0x28; p = ld_u32(p + 4)) {
@@ -184,7 +216,7 @@ int frame32_placed(Cpu32 *c) {
 static struct { uint32_t a, events, ends; } met[4096]; static volatile int mets;
 // nn frame control: +4 frame, +8 speed, +0xC left to go, +0x14 start, +0x18 end, +0x1C at the end, +0x20 state
 static void play(uint32_t a) {
-    float *p = at(a); uint16_t *ends = (uint16_t *)(uintptr_t)(a + 0x24); *ends = 0;
+    float *p = at(a); uint16_t *ends = (uint16_t *)undo32_at(a + 0x24, 2); *ends = 0;
     uint32_t state = ld_u32(a + 0x20), mode = ld_u32(a + 0x1c);
     if (state > 1) return;
     float v = p[2] * f;
@@ -209,8 +241,8 @@ static void play(uint32_t a) {
 }
 int frame32_animation(Cpu32 *c) {
     if (f == 1 || !moving) return 0;
-    uint32_t a = c->r[0], lr = c->r[14], *events = (uint32_t *)(uintptr_t)(a + 0x50);
-    uint16_t *ends = (uint16_t *)(uintptr_t)(a + 0x4c);
+    uint32_t a = c->r[0], lr = c->r[14], *events = (uint32_t *)undo32_at(a + 0x50, 4);
+    uint16_t *ends = (uint16_t *)undo32_at(a + 0x4c, 2);
     uint32_t e = *events, d = *ends;
     play(a + 0x28);
     if (ld_u32(a + 0x20)) rt32_call(c, MAIN + 0xde4520, a, 0, 0, 0);
@@ -233,10 +265,10 @@ static int listed(uint32_t head, uint32_t a) {
     return 0;
 }
 static void poses(Cpu32 *c) {
-    uint32_t list = ld_u32(creatures + 0xe4), k = ld_u32(list + 8), *p = (uint32_t *)(uintptr_t)ld_u32(list + 4), m = 0;
+    uint32_t list = ld_u32(creatures + 0xe4), k = ld_u32(list + 8), *p = undo32_at(ld_u32(list + 4), 4 * k + 4), m = 0;
     for (uint32_t i = 0; i < k; i++)
         if (listed(creatures + 0xb0, p[i]) || listed(creatures + 0xbc, p[i])) p[m++] = p[i];
-    *(uint32_t *)(uintptr_t)(list + 8) = m;
+    *(uint32_t *)undo32_at(list + 8, 4) = m;
     rt32_call(c, MAIN + 0x9a01d8, creatures, 0, list, 0);
 }
 // ---- steering. A whole step decides where a creature goes and turns it by a part of the way; the other frames of the
@@ -390,12 +422,15 @@ static void poses_only(Cpu32 *c) {
 }
 // the players' pads (+0x210 the sticks) copy a controller's, whose number is at +0x254
 static void sticks(void) {
+    if (kern32_lockstep && sync32_player() < 0) return;
     uint32_t table = ld_u32(MAIN + 0x189de18);
     for (uint32_t i = 0; table && i < 2; i++) {
         uint32_t pad = table + 0x10 + 0x4f0 * i, from = ld_u32(pad + 0x238);
         if (!from || !ld_u8(pad + 0x23c) || memcmp(at(pad + 0x210), at(from + 0x210), 16)) continue;
         uint32_t id = ld_u32(from + 0x254); int32_t was[4], now[4]; if (id > 1) continue;
-        input32_sticks((int)id, was, now);
+        // online the frames go where the next step will: what the stick does now counts some steps later
+        if (!kern32_lockstep) input32_sticks((int)id, was, now);
+        else if (!sync32_next_sticks((int)id, was, now)) continue;
         for (int k = 0; k < 4; k++) if (now[k] != was[k]) at(pad + 0x210)[k] = (float)now[k] / 32767;
     }
 }
@@ -407,19 +442,25 @@ void frame32_effects(Cpu32 *c) {
 // which lies between two frames, and not at the frame that adds it. Then the old one ends on the frame that brings the new one, without a gap or both at once.
 // TIE is less than the times of two frames can differ by: what falls due on a frame but for rounding does so.
 #define TIE 0.01f
-void frame32_birth_due(Cpu32 *c) { if (more && fabsf(c->f32[0] - c->f32[2]) < TIE) c->f32[0] = c->f32[2]; }
+static int fine(void) { return more && (off || !kern32_lockstep); }   // a step in lockstep is the game's own
+void frame32_birth_due(Cpu32 *c) { if (fine() && fabsf(c->f32[0] - c->f32[2]) < TIE) c->f32[0] = c->f32[2]; }
+// An emitter's time (+0x44) is that of the end of its last frame (+0x48 its length), and the picture shows the start.
+// After a whole step the next picture is not a step later but by its own length.
+void frame32_emitter(Cpu32 *c) {
+    if (off && kern32_lockstep) { float *e = at(c->r[4] + 0x44); e[0] += c->f32[16] - e[1]; }
+}
 static _Thread_local float birth_frame;             // emitter: +0x44 its time, +0x48 the length of its frame
 static void birth(uint32_t emitter, float over) {
     float *time = at(emitter + 0x44);
     birth_frame = *time;
-    if (more) *time -= over + TIE / 2;
+    if (fine()) *time -= over + TIE / 2;
 }
 void frame32_birth(Cpu32 *c) { birth(c->r[9], c->f32[18]); }
 void frame32_born(Cpu32 *c) { *at(c->r[9] + 0x44) = birth_frame; }
 void frame32_birth_asked(Cpu32 *c) { birth(c->r[4], late); }
 void frame32_born_asked(Cpu32 *c) { *at(c->r[4] + 0x44) = birth_frame; }
 // This way of drawing asks for the age at the end of the frame, the others and the shaders for the one at its start.
-void frame32_particle_age(Cpu32 *c) { if (more) c->f32[2] -= *at(c->r[4] + 0x48); }
+void frame32_particle_age(Cpu32 *c) { if (fine()) c->f32[2] -= *at(c->r[4] + 0x48); }
 // ---- the throw cursor. The stick moves a place that keeps its way from the captain (+4 of the aim, from the captain
 // at +0); the game lays it on the ground (+0x10), casts a ray at it to what the captain points at, and finds that on
 // the screen (+0xBC of the cursor). The other frames do the same with their captain and camera. What the cursor counts
@@ -490,7 +531,7 @@ static void aim(Cpu32 *c) {
         rt32_call(c, MAIN + 0xcab504, aims[i].aim, aims[i].gyro, aims[i].on, 0);
         memcpy(was, at(cur), sizeof was);
         c->r[13] = sp - 48;
-        float *p = at(sp - 32); uint32_t *s = (uint32_t *)(uintptr_t)(sp - 48);
+        float *p = at(sp - 32); uint32_t *s = (uint32_t *)undo32_at(sp - 48, 48);
         uint32_t control = aims[i].aim - 0x700;
         memcpy(p, at(aims[i].aim + 0x10), 12);
         // what the captain points at (+4): forgotten and found again
@@ -501,10 +542,36 @@ static void aim(Cpu32 *c) {
         rt32_call(c, MAIN + 0xca5ae4, cur + 0xbc, 0, sp - 32, aims[i].view);
         c->r[13] = sp;
         rt32_call(c, MAIN + 0xa8f688, 0, ld_u32(cur + 0x10c), 0, 0);
-        uint8_t *now = (uint8_t *)(uintptr_t)cur;                // of all this, keep only where the cursor lies
+        uint8_t *now = undo32_at(cur, 0x3d4);                // of all this, keep only where the cursor lies
         memcpy(was + 0xc8, now + 0xc8, 12), memcpy(was + 0x110, now + 0x110, 24), memcpy(was + 0x350, now + 0x350, 48);
         memcpy(now, was, sizeof was);
     }
+}
+// Lockstep: a step comes every thirtieth of a second and a frame between when its own time has come, as many of them as
+// the machine can show. cost[0] is what the frame of a step takes without waiting, cost[1] one between.
+static uint64_t idle_ns;
+void frame32_idle(uint64_t ns) { __atomic_fetch_add(&idle_ns, ns, __ATOMIC_RELAXED); }
+#define STEP_NS 33333333ull
+static int undone_frame(double *due) {
+    static uint64_t step_at, last, idle; static double cost[2]; static int kind, all = -1;
+    uint64_t now = plat_now_ns(), waited = __atomic_load_n(&idle_ns, __ATOMIC_RELAXED);
+    double ms = (double)(int64_t)(now - last - (waited - idle)) / 1e6;
+    if (last && ms > 0 && ms < 200) cost[kind] += (ms - cost[kind]) * (cost[kind] ? 0.1 : 1);
+    double fit = cost[1] > 0 ? (STEP_NS / 1e6 * 0.94 - cost[0]) / cost[1] : 1;
+    if (all < 0) all = getenv("ALPH_ALL_FRAMES") != NULL;   // tests: every frame of the rate, in slow motion if need be
+    length = all ? 30 / frame32_rate() : fmax(30 / frame32_rate(), 1 / (1 + fmax(fit, 0)));
+    if (!step_at || all) step_at = now;
+    int is = *due < 1 - length * (all ? 1e-6 : 0.5);
+    if (is && now > step_at + STEP_NS) is = 0, *due = 1;                // no time for it
+    if (!is && !undo32_now()) cost[1] *= 0.98;                          // none was shown: try again some time
+    if (is && !undo32_now() && !undo32_begin()) is = 0, *due = 1;       // a level loads
+    if (!is && undo32_now()) undo32_end();
+    uint64_t when = step_at + (is ? (uint64_t)(fmin(*due, 1) * STEP_NS) : STEP_NS);
+    now = plat_now_ns();
+    if (!all && when > now) plat_sleep_ns(when - now), now = plat_now_ns();
+    if (!is) step_at = now > when + STEP_NS ? now : when, *due = 1;
+    last = now, idle = __atomic_load_n(&idle_ns, __ATOMIC_RELAXED), kind = is;
+    return is;
 }
 int frame32_calc(Cpu32 *c) {
     static double due; static int64_t steps; static int first;
@@ -516,10 +583,11 @@ int frame32_calc(Cpu32 *c) {
         due = 1;
     }
     // a whole step whenever a thirtieth of a second is full: at 144 frames a second after 4 frames or 5
-    off = more && due < 1 - 1e-6;
+    if (more && kern32_lockstep) off = undone_frame(&due), f = off ? (float)length : 1;
+    else off = more && due < 1 - 1e-6;
     if (!off) due -= 1, first = 1, late = (float)due;
     due += length;
-    if (!off && frame32_rate() > 0) input_script_step(steps++);
+    if (!off && more && !kern32_lockstep) input_script_step(steps++);
     again = off && !first;
     if (off && first) { first = 0; mets = 0; if (own && world) compare(1); }
     if (!off) {

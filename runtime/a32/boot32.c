@@ -11,6 +11,7 @@
 #include "gfx32.h"
 #include "layout.h"
 #include "services32.h"
+#include "undo32.h"
 #include "net32.h"
 #include "platform/platform.h"
 #include "sha256.h"
@@ -376,6 +377,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     plat_timer_1ms();
+    undo32_start();
     load_symbols(dir);
     load_images(dir);
     screen32_start(0);

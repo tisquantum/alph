@@ -19,6 +19,7 @@
 #include "nvn_api.h"
 #define CPU32_STATE_ONLY              // both processors have helpers of the same names
 #include "services32.h"
+#include "undo32.h"
 
 // ---- objects
 #define KINDS(X)                                                                                                    \
@@ -390,6 +391,7 @@ uint64_t nvn32_presents(void) { return __atomic_load_n(&presents, __ATOMIC_RELAX
 static uint64_t asked_interval = 1;                                          // display refreshes per frame, as the game set it
 static void lockstep_frame(void) {
     static uint64_t shown;
+    if (undo32_now()) { kern32_settle(); return; }                           // no time passes in a frame that is undone
     uint64_t next = shown + asked_interval * 16666667, now = kern32_now_ns();
     shown = next > now ? next : now;
     kern32_sleep_until(shown);
@@ -438,12 +440,19 @@ static void sync_wait(Cpu32 *c) {                                            // 
     to_nvnSyncWait(c);
     if (kern32_lockstep && c->r[0] == NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED) c->r[0] = NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
 }
+static void acquire(Cpu32 *c) {                                              // (window, sync, int *index): waits for the display
+    uint64_t begun = plat_now_ns();
+    to_nvnWindowAcquireTexture(c);
+    frame32_idle(plat_now_ns() - begun);
+}
 static void present(Cpu32 *c) {
     settings32_frame();
-    glyphs32_frame();
     uint32_t args[3] = {c->r[0], c->r[1], c->r[2]};
-    movie32_frame(c);
-    test32_frame();
+    if (!undo32_now()) {
+        glyphs32_frame();
+        movie32_frame(c);
+        test32_frame();
+    }
     memcpy(c->r, args, sizeof args);
     int crop[4];
     if (screen32_crop(crop)) {
@@ -486,7 +495,7 @@ static const struct { const char *name; Fn32 fn; } own[] = {
     {"nvnDeviceGetProcAddress", get_proc}, {"nvnDeviceGetInteger", device_integer},
     {"nvnDeviceGetSeparateTextureHandle", separate_texture}, {"nvnDeviceGetSeparateSamplerHandle", separate_sampler},
     {"nvnWindowSetPresentInterval", present_interval},
-    {"nvnWindowBuilderSetPresentInterval", present_interval_builder}, {"nvnQueuePresentTexture", present}, {"nvnMemoryPoolMapVirtual", map_virtual},
+    {"nvnWindowBuilderSetPresentInterval", present_interval_builder}, {"nvnQueuePresentTexture", present}, {"nvnWindowAcquireTexture", acquire}, {"nvnMemoryPoolMapVirtual", map_virtual},
     {"nvnCommandBufferSetViewport", viewport}, {"nvnQueueSubmitCommands", submit}, {"nvnSamplerInitialize", sampler_initialize}, {"nvnTextureInitialize", texture_initialize},
     {"nvnSamplerFinalize", nothing}, {"nvnSyncWait", sync_wait},
 };

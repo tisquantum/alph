@@ -4,7 +4,13 @@ What each release brings. The release workflow publishes the part under a versio
 
 ## v0.3.0
 
+**Online, each player now has their own frame rate**: 60, 90, 144 or any other, where it was 30 for both. Both players need this version. How much of it is reached depends on the processor: with 144 set, about 90 to 110 were seen.
+
 **Internal resolution**: `internal_resolution` in `alph.ini` draws the game at 2560x1440 (`2`), 3840x2160 (`3`) or 5120x2880 (`4`) instead of the console's 1280x720. Two players online can use different ones.
+
+The camera no longer follows too tightly above 30 frames a second.
+
+Known: a lamp under the ship flickers above 30 frames a second, and online the title screen shows its background too close. An update compiles the game again.
 
 ## v0.2.0
 

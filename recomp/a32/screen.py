@@ -18,6 +18,9 @@ HOOKS = {
     0x9e6a68: ('frame32_filter', 0xe92d4830, 'may return'),     # a camera value follows its target: r0 is the filter
     0x9e68ec: ('frame32_turn', 0xe92d4830, 'may return'),       # a camera direction does
     0x9e5cdc: ('frame32_chase', 0xed902a0d, 'may return'),      # one that gathers speed
+    0x9e5da8: ('frame32_chase_point', 0xe92d4010, 'may return'),   # the same for a point
+    0x9e5f7c: ('frame32_chase_turn', 0xe92d4830, 'may return'),    # and a direction
+    0xa38114: ('frame32_filter_point', 0xe92d4010, 'may return'),  # a point follows its target, as 9e6a68 has a value do
     0x9e5940: ('frame32_timer', 0xe5d01010),     # a timer in seconds: s0 is its speed
     0x99ff48: ('frame32_creatures', 0xe92d4bf0), # the creatures' step: r0 is their manager
     0x9660ac: ('frame32_skip', 0xe92d4010, 'may return'),       # parts of it for whole steps only: 9a01d8's first phase,
@@ -49,6 +52,7 @@ HOOKS = {
     0xe220c0: ('frame32_animate', 0xe1a00004),   # a layout's animations go on by s0
     0xe220e4: ('frame32_layout', 0xe59021c0),    # a layout is ready to draw: r4, laid out with r5 and r8
     0x100b044: ('frame32_effects', 0xe92d4070),  # a group of effects advances by s0 frames
+    0xff14a8: ('frame32_emitter', 0xed949a11),       # an emitter of an effect goes on by s16 frames: r4
     0xff09b4: ('frame32_birth_due', 0xeeb40ac1),     # an effect has a particle to add when its count s0 reaches s2
     0xff0a84: ('frame32_birth', 0xe1a0000b),         # adds it: r9 is the emitter, s18 how far past its time this is
     0xff0a98: ('frame32_born', 0xe1a00009),          # has added it

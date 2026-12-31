@@ -61,6 +61,9 @@ void frame32_cameras(Cpu32 *c);
 int frame32_filter(Cpu32 *c);
 int frame32_turn(Cpu32 *c);
 int frame32_chase(Cpu32 *c);
+int frame32_chase_point(Cpu32 *c);
+int frame32_chase_turn(Cpu32 *c);
+int frame32_filter_point(Cpu32 *c);
 void frame32_timer(Cpu32 *c);
 void frame32_creatures(Cpu32 *c);
 int frame32_skip(Cpu32 *c);
@@ -89,6 +92,7 @@ void frame32_face_turn(Cpu32 *c);
 void frame32_velocity(Cpu32 *c);
 void frame32_simulated(Cpu32 *c);
 void frame32_effects(Cpu32 *c);
+void frame32_emitter(Cpu32 *c);
 void frame32_birth_due(Cpu32 *c);
 void frame32_birth(Cpu32 *c);
 void frame32_born(Cpu32 *c);
@@ -112,10 +116,17 @@ void rt32_fpscr_write(Cpu32 *c, uint32_t v);
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 
 // ---- memory: any alignment ----
+// A frame that is undone (undo32.c) keeps each page as it was before the first store to it. The byte of a page in this
+// table tells that there is nothing to keep, which outside such a frame is so for all of them.
+#define KEPT_ADDR 0x01900000u
+void rt32_keep(uint32_t a) __attribute__((cold, noinline, preserve_most));
+#ifndef A32_KEEP
+#define A32_KEEP(a) (UNLIKELY(!*(volatile const uint8_t *)(uintptr_t)(KEPT_ADDR + ((uint32_t)(a) >> 12))) ? rt32_keep(a) : (void)0)
+#endif
 #define A32_MEM(name, T)                                                                                     \
     typedef struct __attribute__((packed, may_alias)) { T v; } name##_u;                                     \
     A32_INL T ld_##name(uint32_t a) { return ((const name##_u *)(uintptr_t)a)->v; }                          \
-    A32_INL void st_##name(uint32_t a, T v) { ((name##_u *)(uintptr_t)a)->v = v; }
+    A32_INL void st_##name(uint32_t a, T v) { A32_KEEP(a); ((name##_u *)(uintptr_t)a)->v = v; }
 A32_MEM(u8, uint8_t)
 A32_MEM(s8, int8_t)
 A32_MEM(u16, uint16_t)
@@ -202,6 +213,7 @@ A32_INL uint32_t crc32_step(uint32_t crc, uint32_t v, int bytes, uint32_t poly) 
         T want = (T)c->ex_val;                                                                               \
         int held = c->ex_size == bytes && c->ex_addr == a;                                                   \
         c->ex_size = 0;                                                                                      \
+        A32_KEEP(a);                                                                                         \
         return !(held && __atomic_compare_exchange_n((T *)(uintptr_t)a, &want, v, 0, __ATOMIC_SEQ_CST,       \
                                                      __ATOMIC_SEQ_CST));                                     \
     }

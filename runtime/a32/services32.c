@@ -7,6 +7,7 @@
 #include <time.h>
 
 #include "services32.h"
+#include "undo32.h"
 
 void host32_return_0(Cpu32 *c) { c->r[0] = 0; }
 void host32_return_1(Cpu32 *c) { c->r[0] = 1; }
@@ -26,7 +27,7 @@ static void abort_result(Cpu32 *c) {   // the same with const Result *, format, 
 // ---- nn::oe
 static void desired_language(Cpu32 *c) {                   // LanguageCode, eight characters, through R0
     static const char code[8] = "en-US";
-    memcpy((void *)(uintptr_t)c->r[0], code, 8);
+    memcpy(undo32_at(c->r[0], 8), code, 8);
 }
 
 // ---- nn::settings
@@ -40,7 +41,7 @@ static void language_is(Cpu32 *c) {                        // (const LanguageCod
 
 // ---- nn::account: one user, always open
 static void open_user(Cpu32 *c) {                          // (UserHandle *out) -> bool
-    memset((void *)(uintptr_t)c->r[0], 0, 24);
+    memset(undo32_at(c->r[0], 24), 0, 24);
     st_u32(c->r[0], 1);
     c->r[0] = 1;
 }
@@ -76,7 +77,7 @@ static void to_calendar(Cpu32 *c) {                        // (CalendarTime *, C
     if (!(sync32_on() ? plat_gmtime(when, &t) : plat_localtime(when, &t))) rt32_fatal("nn::time: %lld is no date", (long long)ld_u64(c->r[2]));
     if (c->r[0]) put_calendar(c->r[0], &t);
     if (info) {                                            // int32 day of week, day of year, then the time zone
-        memset((void *)(uintptr_t)info, 0, 24);
+        memset(undo32_at(info, 24), 0, 24);
         st_u32(info, (uint32_t)t.tm_wday);
         st_u32(info + 4, (uint32_t)t.tm_yday);
         memcpy((void *)(uintptr_t)(info + 8), "LOCAL", 5);
@@ -101,6 +102,7 @@ static void save_photo(Cpu32 *c) {                         // (const void *rgba,
     uint32_t w = kind < 2 ? sizes[kind][0] : 0, h = kind < 2 ? sizes[kind][1] : 0;
     c->r[0] = 0;
     if (!w || size < w * h * 4) { rt32_log("album: a photo of kind %u, %u bytes: not saved", kind, size); return; }
+    if (undo32_now()) return;
     char path[PLAT_PATH_MAX];
     if (!plat_exe_path(path, sizeof path)) return;
     char *end = path + strlen(path);

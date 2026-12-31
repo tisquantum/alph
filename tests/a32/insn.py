@@ -45,6 +45,7 @@ class Cpu32(ctypes.Structure):
 
 
 HARNESS = '''
+#define A32_KEEP(a) ((void)0)
 #include "cpu32.h"
 #include <immintrin.h>
 _Static_assert(offsetof(Cpu32, u8) == %d, "Cpu32 mirror in insn.py");

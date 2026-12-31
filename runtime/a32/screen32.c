@@ -15,6 +15,7 @@
 #include "platform/platform.h"
 #include "runtime32.h"
 #include "services32.h"
+#include "undo32.h"
 
 uint32_t rt32_screen[17];
 static int width = 1280, height = 720;
@@ -146,7 +147,7 @@ static int is_frame(const char *pane) {                    // only holds a layou
     return 0;
 }
 
-#define PANE(p, field) ((uint8_t *)(uintptr_t)(p) + (field))
+#define PANE(p, field) ((uint8_t *)undo32_at((p) + (field), 16))
 static uint32_t word(const uint8_t *at) {
     uint32_t v;
     memcpy(&v, at, 4);

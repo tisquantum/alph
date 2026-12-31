@@ -12,6 +12,7 @@
 #include "platform/platform.h"
 #include "runtime32.h"
 #include "services32.h"
+#include "undo32.h"
 
 #define FOG_ADDR 0x64000000u                               // after the movies' (movie32.c), where the guest's code can read
 #define FOG_MAX (1u << 20)                                 // dots
@@ -54,7 +55,7 @@ void fog32_loaded(Cpu32 *c) {
 
 void fog32_brush(Cpu32 *c) {
     uint32_t m = c->r[0], w, h;
-    if (!kern32_lockstep || !size_of(m, &w, &h)) return;
+    if (!kern32_lockstep || undo32_now() || !size_of(m, &w, &h)) return;
     if (m != map || *(uint8_t *)(uintptr_t)(m + 0x890)) {
         if (!take(m)) return;
         memset(dots(), number(m + 0x8E8) >= 0.5f ? 255 : 0, w * h * 4);

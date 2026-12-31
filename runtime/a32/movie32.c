@@ -12,6 +12,7 @@
 #include "gfx32.h"
 #include "media.h"
 #include "services32.h"
+#include "undo32.h"
 
 enum { ST_OK = 0, ST_ERROR = 0x1000, ST_NULL = 0x100b, ST_NO_OUTPUT = 0x100e, ST_NO_INPUT = 0x1011,
        ST_UNSUPPORTED = 0x2001, ST_NOT_CONFIGURED = 0x2002 };
@@ -283,9 +284,7 @@ static void construct(Cpu32 *c) {            // (this, DecoderType, DecoderOutpu
     c->r[0] = guest;
 }
 
-static void destroy(Cpu32 *c) {
-    uint32_t guest = c->r[0];
-    Movie *m = find(guest);
+static void end_movie(Movie *m) {
     plat_mutex_lock(&lock);                  // no present looks at it from here on
     for (int i = 0; i < MAX_MOVIES; i++)
         if (movies[i] == m) movies[i] = NULL;
@@ -306,8 +305,8 @@ static void destroy(Cpu32 *c) {
                  (unsigned long long)m->errors, (double)m->decode_ns / 1e6 / (double)m->frames, (double)m->max_ns / 1e6);
     release(m);
     free(m);
-    c->r[0] = guest;
 }
+static void destroy(Cpu32 *c) { end_movie(find(c->r[0])); }
 static void destroy_delete(Cpu32 *c) {
     destroy(c);
     rt32_call(c, fn_delete, c->r[0], 0, 0, 0);
@@ -607,6 +606,15 @@ static void mix(float *stereo, int frames) {                                 // 
     plat_mutex_unlock(&audio_lock);
 }
 
+// A movie is on the host, where nothing is undone, and has no more than 30 pictures a second. So there are no frames
+// between the steps (undo32.c) while one is open, and one that such a frame opens ends with it.
+int movie32_open(void) { return live || audio.out; }
+void movie32_undo(void) {
+    for (int i = 0; i < MAX_MOVIES; i++) if (movies[i]) end_movie(movies[i]);
+    plat_mutex_lock(&audio_lock);
+    audio = (AudioOut){0};
+    plat_mutex_unlock(&audio_lock);
+}
 static void out_open(Cpu32 *c) {             // (AudioOut *, const AudioOutParameter *{int rate, short channels}) -> Result
     int rate = (int)ld_u32(c->r[1]), channels = (int)(ld_u32(c->r[1] + 4) & 0xFFFF);
     plat_mutex_lock(&audio_lock);

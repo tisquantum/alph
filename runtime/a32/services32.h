@@ -18,6 +18,8 @@ void host32_return_1(Cpu32 *c);
 void services32_bind(void);
 void devices32_bind(void);
 void input32_bind(void);
+void frame32_idle(uint64_t ns);                    // this machine waited so long for its display or the other player
+int sync32_next_sticks(int player, int32_t was[4], int32_t now[4]);   // online: of this step and the next, 0 if not known
 double frame32_rate(void);                         // frame32.c: frames shown a second, 0 for the game's own 30
 void swarm32_input(int player, uint64_t *buttons, int32_t sticks[4]);   // swarm32.c: takes the right stick
 void swarm32_step(void);

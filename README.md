@@ -49,7 +49,7 @@ This is an early version. The title screen, menus, cutscenes, levels, split scre
 
 - Above 30 frames a second some things still move 30 times a second: the title screen's scene, cutscenes, the water, and the cursor when it is moved by motion controls.
 - Menus and the title screen reach about 90 frames a second.
-- Online play is at 30 frames a second. It was tested with two copies on one PC, not yet between two.
+- Online each player has their own frame rate. With 144 set, one reached 90 to 110 in the tests, as online play uses the processor less well. Online play was tested with two copies on one PC, not yet between two.
 - Motion sensors and the touchpad were not tried with a real controller yet.
 
 [Report a problem](../../issues/new/choose) with the log, `data\logs\alph.log`. On Linux the `data` folder is `~/.local/share/alph`.

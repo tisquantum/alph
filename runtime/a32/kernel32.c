@@ -12,6 +12,7 @@
 
 #include "gfx32.h"
 #include "kernel32.h"
+#include "undo32.h"
 
 enum { R_BAD_HANDLE = 0xE401, R_TIMEOUT = 0xEA01, R_CANCELLED = 0xEC01, R_INVALID_ENUM = 0xF001, R_BUSY = 0xFA01,
        R_NOT_FOUND = 0xF201 };
@@ -38,7 +39,8 @@ struct Thread {
     int spins;                    // lockstep: gave the core up in a loop that waits for another thread
     int amid;                     // lockstep: in line for the core because another took it, not after a wait
     int wait, woke;               // W_*, and whether the wait was ended by someone else
-    uint64_t deadline;            // lockstep: when the wait ends by itself, 0 for never
+    uint64_t deadline;
+    uint64_t end;                    // of a wait for handles, which may take several blocks            // lockstep: when the wait ends by itself, 0 for never
     uint32_t addr, key, tag, result, handles, nhandles;
     PlatCond cv;
     PlatJmp exit_jmp;
@@ -94,6 +96,7 @@ static int better(const Thread *a, const Thread *b) {
 // Time is virtual: it stands still while a thread can run, and jumps to the next deadline or timer when none can.
 // Loops that wait for another thread without the kernel's help say so (rt32_spin) and go behind everyone else.
 int kern32_lockstep;
+static int undone;                                         // in a frame that is undone: time passes for the threads, not for the timers
 #define TIMERS 16
 #define TURNS 20000                  // calls by address in a thread's turn
 #define TURN_NS 10000                // how long a turn takes in virtual time
@@ -121,6 +124,7 @@ static int time_passes(uint64_t limit) {   // to the next timer or deadline, whi
     for (Thread *t = threads; t; t = t->next)
         if (t->wait != W_NONE && t->deadline && (!late || t->deadline < late->deadline || (t->deadline == late->deadline && t->seq < late->seq)))
             late = t;
+    if (undone && (late || limit != UINT64_MAX)) timer = NULL;   // what a timer does cannot be undone
     if (!timer && !late && limit != UINT64_MAX) return 0;
     if (!timer && !late) {
         plat_mutex_unlock(&G);
@@ -354,16 +358,16 @@ static Thread *best_waiter(int kind, uint32_t a) {
 static void mutex_release(uint32_t addr) {                 // to the best waiter, or free
     Thread *t = best_waiter(W_LOCK, addr);
     if (!t) {
-        __atomic_store_n((uint32_t *)(uintptr_t)addr, 0, __ATOMIC_SEQ_CST);
+        __atomic_store_n((uint32_t *)undo32_at(addr, 4), 0, __ATOMIC_SEQ_CST);
         return;
     }
     wake(t, 0);
-    __atomic_store_n((uint32_t *)(uintptr_t)addr, t->tag | (best_waiter(W_LOCK, addr) ? WAITERS_BIT : 0), __ATOMIC_SEQ_CST);
+    __atomic_store_n((uint32_t *)undo32_at(addr, 4), t->tag | (best_waiter(W_LOCK, addr) ? WAITERS_BIT : 0), __ATOMIC_SEQ_CST);
 }
 
 // A thread signalled out of a condition variable needs its mutex: it gets it now or becomes a waiter of it.
 static void key_wake(Thread *t) {
-    uint32_t *m = (uint32_t *)(uintptr_t)t->addr, old = 0;
+    uint32_t *m = undo32_at(t->addr, 4), old = 0;
     while (!__atomic_compare_exchange_n(m, &old, old ? old | WAITERS_BIT : t->tag, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {}
     if (old) t->wait = W_LOCK;
     else wake(t, 0);
@@ -605,6 +609,7 @@ static uint32_t unmap_memory(uint32_t dst, uint32_t src, uint32_t size) {
         if (maps[i].dst == dst && maps[i].src == src && maps[i].size == size) {
             memcpy((void *)(uintptr_t)src, (void *)(uintptr_t)dst, size);
             plat_mem_decommit(dst, size);
+            undo32_gone(dst, size);
             maps[i] = maps[--nmaps];
             return 0;
         }
@@ -644,7 +649,7 @@ static void wait_sync(Thread *t, Cpu32 *c) {   // (r1 handles, r2 count, r0:r3 t
     int64_t ns = ns_of(c->r[0], c->r[3]);
     t->handles = c->r[1];
     t->nhandles = c->r[2];
-    uint64_t end = ns >= 0 ? kern32_now_ns() + (uint64_t)ns : 0;
+    t->end = ns >= 0 ? kern32_now_ns() + (uint64_t)ns : UINT64_MAX;   // in the thread, where a frame's undo puts it back
     c->r[1] = 0xFFFFFFFF;
     for (;;) {
         if (t->cancel) { t->cancel = 0; c->r[0] = R_CANCELLED; return; }
@@ -652,15 +657,15 @@ static void wait_sync(Thread *t, Cpu32 *c) {   // (r1 handles, r2 count, r0:r3 t
         if (i >= 0) { c->r[0] = 0; c->r[1] = (uint32_t)i; return; }
         if (i == -2) { c->r[0] = R_BAD_HANDLE; return; }
         uint64_t now = kern32_now_ns();
-        if (ns >= 0 && now >= end) { c->r[0] = R_TIMEOUT; return; }
-        c->r[0] = block(t, W_SYNC, ns < 0 ? -1 : (int64_t)(end - now));   // looked at again: another may have reset it
+        if (now >= t->end) { c->r[0] = R_TIMEOUT; return; }
+        c->r[0] = block(t, W_SYNC, t->end == UINT64_MAX ? -1 : (int64_t)(t->end - now));   // looked at again: another may have reset it
     }
 }
 
 static uint32_t wait_address(Thread *t, Cpu32 *c) {        // (address, type, value, r3:r4 timeout)
     uint32_t a = c->r[0], type = c->r[1], v = c->r[2];
     int64_t ns = ns_of(c->r[3], c->r[4]);
-    int32_t *p = (int32_t *)(uintptr_t)a, now = __atomic_load_n(p, __ATOMIC_SEQ_CST);
+    int32_t *p = undo32_at(a, 4), now = __atomic_load_n(p, __ATOMIC_SEQ_CST);
     if (type > 2) return R_INVALID_ENUM;
     if (type < 2) {                                        // wait if less than, with 1 decrementing it
         for (;;) {
@@ -674,7 +679,7 @@ static uint32_t wait_address(Thread *t, Cpu32 *c) {        // (address, type, va
 }
 
 static uint32_t signal_address(uint32_t a, uint32_t type, int32_t v, int32_t count) {
-    int32_t *p = (int32_t *)(uintptr_t)a, want = v;
+    int32_t *p = undo32_at(a, 4), want = v;
     if (type > 2) return R_INVALID_ENUM;
     if (type) {
         int32_t to = v + 1;
@@ -787,11 +792,11 @@ static void svc_locked(Thread *t, Cpu32 *c, uint32_t n) {
         t->addr = r[0];
         t->key = r[1];
         t->tag = r[2];
-        __atomic_store_n((uint32_t *)(uintptr_t)r[1], 1, __ATOMIC_SEQ_CST);
+        __atomic_store_n((uint32_t *)undo32_at(r[1], 4), 1, __ATOMIC_SEQ_CST);
         mutex_release(r[0]);
         r[0] = ns ? block(t, W_KEY, ns) : R_TIMEOUT;
         // After a signal the variable may be gone already; the signaller has cleared the key.
-        if (r[0] == R_TIMEOUT && !best_waiter(W_KEY, t->key)) __atomic_store_n((uint32_t *)(uintptr_t)t->key, 0, __ATOMIC_SEQ_CST);
+        if (r[0] == R_TIMEOUT && !best_waiter(W_KEY, t->key)) __atomic_store_n((uint32_t *)undo32_at(t->key, 4), 0, __ATOMIC_SEQ_CST);
         return;
     }
     case 0x1D: {                                           // SignalProcessWideKey(key, count)
@@ -802,7 +807,7 @@ static void svc_locked(Thread *t, Cpu32 *c, uint32_t n) {
             if (!o) break;
             key_wake(o);
         }
-        if (!best_waiter(W_KEY, key)) __atomic_store_n((uint32_t *)(uintptr_t)key, 0, __ATOMIC_SEQ_CST);
+        if (!best_waiter(W_KEY, key)) __atomic_store_n((uint32_t *)undo32_at(key, 4), 0, __ATOMIC_SEQ_CST);
         r[0] = 0;
         return;
     }
@@ -853,4 +858,81 @@ void rt32_svc(Cpu32 *c, uint32_t n) {
     svc_locked(t, c, n);
     if (c->preempt) core_yield(t, 0);
     plat_mutex_unlock(&G);
+}
+
+// ---- frames that are undone (undo32.c): the threads and what the kernel knows. Called by the game's main thread at the
+// start of a frame, where all the others wait, and again at the start of a later one, where they wait in the same places.
+// A thread's host stack is then as it was too, so its registers are all there is to put back.
+static struct {
+    struct { Thread *t; Thread was; } thread[MAX_TLS];
+    int threads, spun;
+    Object obj[MAX_OBJ];
+    Timer timers[TIMERS];
+    uint64_t first_seq, next_seq, next_id, virtual_ns;
+} mark;
+int kern32_mark(void) {              // 0: a thread is at work, as when a level loads
+    int ok = 1;
+    plat_mutex_lock(&G);
+    mark.threads = 0;
+    for (Thread *t = threads; t && ok; t = t->next) {
+        if (t != self && t->started && !t->exited && (t->wait == W_NONE || t->wants_core)) ok = 0;
+        else if (mark.threads == MAX_TLS) ok = 0;
+        else mark.thread[mark.threads].t = t, mark.thread[mark.threads++].was = *t;
+    }
+    if (ok) {
+        memcpy(mark.obj, obj, sizeof obj);
+        memcpy(mark.timers, timers, sizeof timers);
+        mark.spun = spun, mark.first_seq = first_seq, mark.next_seq = next_seq, mark.next_id = next_id;
+        mark.virtual_ns = virtual_ns;
+        undone = 1;
+    }
+    plat_mutex_unlock(&G);
+    return ok;
+}
+
+void kern32_settle(void) {           // the other threads go on until all of them wait
+    Thread *t = self;
+    plat_mutex_lock(&G);
+    for (;;) {
+        int others = 0;
+        for (Thread *o = threads; o; o = o->next) others += o->wants_core;
+        if (!others) break;
+        t->spins = 1;
+        line_up(t, next_seq++);
+        core_put(t);
+        while (t->held < 0) plat_cond_wait(&t->cv, &G);
+    }
+    plat_mutex_unlock(&G);
+}
+
+static int same_place(const Thread *t, const Thread *was) {
+    const uint32_t *r = t->cpu.r, *w = was->cpu.r;
+    return t->started == was->started && t->exited == was->exited && t->wait == was->wait && t->held == was->held &&
+           t->wants_core == was->wants_core && r[13] == w[13] &&
+           (t == self || (r[14] == w[14] && r[15] == w[15] && t->addr == was->addr && t->key == was->key));
+}
+int kern32_undo(void) {              // 0: a thread or a handle is not where it was, and nothing is changed
+    int ok = 1, n = 0;
+    plat_mutex_lock(&G);
+    undone = 0;
+    for (Thread *t = threads; t && ok; t = t->next, n++) ok = n < mark.threads && mark.thread[n].t == t && same_place(t, &mark.thread[n].was);
+    ok = ok && n == mark.threads;
+    for (int i = 0; i < MAX_OBJ && ok; i++) ok = obj[i].type == mark.obj[i].type;
+    for (n = 0; ok && n < mark.threads; n++) {
+        Thread *t = mark.thread[n].t;
+        const Thread *w = &mark.thread[n].was;
+        t->cpu = w->cpu;
+        t->mask = w->mask, t->seq = w->seq, t->prio = w->prio, t->core = w->core, t->cancel = w->cancel;
+        t->spins = w->spins, t->amid = w->amid, t->woke = w->woke, t->deadline = w->deadline, t->end = w->end;
+        t->addr = w->addr, t->key = w->key, t->tag = w->tag, t->result = w->result;
+        t->handles = w->handles, t->nhandles = w->nhandles;
+    }
+    if (ok) {
+        memcpy(obj, mark.obj, sizeof obj);
+        memcpy(timers, mark.timers, sizeof timers);
+        spun = mark.spun, first_seq = mark.first_seq, next_seq = mark.next_seq, next_id = mark.next_id;
+        virtual_ns = mark.virtual_ns;
+    }
+    plat_mutex_unlock(&G);
+    return ok;
 }

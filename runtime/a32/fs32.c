@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "services32.h"
+#include "undo32.h"
 
 enum { E_NOT_FOUND = RESULT(2, 1), E_EXISTS = RESULT(2, 2), E_BUSY = RESULT(2, 7), E_NOT_EMPTY = RESULT(2, 8),
        E_NO_TARGET = RESULT(2, 1002), E_IO = RESULT(2, 4000), E_BAD_PATH = RESULT(2, 6060), E_READ_ONLY = RESULT(2, 6203) };
@@ -16,7 +17,9 @@ enum { MODE_READ = 1, MODE_WRITE = 2, MODE_APPEND = 4 };
 
 typedef struct { char name[17]; char root[PLAT_PATH_MAX]; int writable; } Mount;
 typedef struct { char name[0x301]; int is_file; uint64_t size; } Entry;
-typedef struct { int kind, mode; PlatFile *file; char path[PLAT_PATH_MAX]; Entry *entry; int count, at; } Open;
+typedef struct { int kind, mode; PlatFile *file; char path[PLAT_PATH_MAX]; Entry *entry; int count, at, fleeting, was_at; } Open;
+// In a frame that is undone (undo32.c) files are only read: a change is not made and reported as done. What such a frame
+// opens is `fleeting` and closed at its end, and what was open before stays so.
 enum { K_FREE, K_FILE, K_DIR };
 
 static PlatMutex L = PLAT_MUTEX_INIT;
@@ -95,6 +98,7 @@ static uint32_t open_new(int kind, Open **out) {
     if (i == MAX_FILE) rt32_fatal("more than %d open files", MAX_FILE);
     memset(&opened[i], 0, sizeof opened[i]);
     opened[i].kind = kind;
+    opened[i].fleeting = undo32_now();
     plat_mutex_unlock(&L);
     *out = &opened[i];
     return (uint32_t)i + 1;
@@ -118,6 +122,7 @@ static void open_file(Cpu32 *c) {                          // (FileHandle *out, 
         f = plat_file_exists(path) ? plat_fs_open(path, (mode & (MODE_WRITE | MODE_APPEND)) != 0, &err) : NULL;
         kern32_back();
         if (!f) e = err ? result_of(err) : E_NOT_FOUND;
+        if (!f && undo32_now() && mode & (MODE_WRITE | MODE_APPEND)) e = 0;   // one that would have been created: no file
     }
     if (trace || e) rt32_log("fs: open %s (mode %d): %#x", guest, mode, e);
     if (!e) {
@@ -131,20 +136,31 @@ static void open_file(Cpu32 *c) {                          // (FileHandle *out, 
     c->r[0] = e;
 }
 
+static void shut(Open *o) {
+    if (o->file) plat_file_close(o->file);
+    free(o->entry);
+    o->file = NULL, o->entry = NULL;
+    __atomic_store_n(&o->kind, K_FREE, __ATOMIC_RELEASE);
+}
 static void close_file(Cpu32 *c) {
     Open *o = open_get(c->r[0], K_FILE);
-    plat_file_close(o->file);
-    o->file = NULL;
-    __atomic_store_n(&o->kind, K_FREE, __ATOMIC_RELEASE);
+    if (!undo32_now() || o->fleeting) shut(o);
+}
+void fs32_undo(int end) {                                  // at the start and the end of a frame that is undone
+    for (Open *o = opened; o < opened + MAX_FILE; o++)
+        if (!end) o->was_at = o->at;
+        else if (o->kind && o->fleeting) shut(o);
+        else o->at = o->was_at;
 }
 
 static int64_t read_at(uint32_t handle, int64_t off, uint32_t buf, uint32_t size) {
     Open *o = open_get(handle, K_FILE);
     if (off < 0) return -1;
+    if (!o->file) return 0;
     kern32_away();
     uint32_t done = 0;
     int64_t n = 0;
-    while (done < size && (n = plat_file_pread(o->file, (void *)(uintptr_t)(buf + done), size - done, (uint64_t)off + done)) > 0)
+    while (done < size && (n = plat_file_pread(o->file, undo32_at((uint32_t)(buf + done), (uint32_t)(size - done)), size - done, (uint64_t)off + done)) > 0)
         done += (uint32_t)n;
     kern32_back();
     if (trace) rt32_log("fs: read %s at %#llx: %#x of %#x", o->path, (long long)off, done, size);
@@ -167,6 +183,7 @@ static void write_file(Cpu32 *c) {                         // (FileHandle, int64
     uint64_t off = arg_pair(c, 2);
     uint32_t buf = arg_stack(c, 0), size = arg_stack(c, 1), option = arg_stack(c, 2);
     if (!(o->mode & MODE_WRITE)) { c->r[0] = E_READ_ONLY; return; }
+    if (undo32_now()) { c->r[0] = 0; return; }
     kern32_away();
     save32_changed(o->path);
     int ok = !size || plat_file_pwrite(o->file, (const void *)(uintptr_t)buf, size, off) == size;
@@ -175,17 +192,19 @@ static void write_file(Cpu32 *c) {                         // (FileHandle, int64
     c->r[0] = ok ? 0 : E_IO;
 }
 
-static void flush_file(Cpu32 *c) { c->r[0] = plat_file_fsync(open_get(c->r[0], K_FILE)->file) ? 0 : E_IO; }
+static void flush_file(Cpu32 *c) { c->r[0] = undo32_now() ? 0 : plat_file_fsync(open_get(c->r[0], K_FILE)->file) ? 0 : E_IO; }
 
 static void set_file_size(Cpu32 *c) {
     Open *o = open_get(c->r[0], K_FILE);
+    if (undo32_now()) { c->r[0] = 0; return; }
     save32_changed(o->path);
     c->r[0] = result_of(plat_file_set_size(o->file, arg_pair(c, 2)));
 }
 
 static void get_file_size(Cpu32 *c) {                      // (int64 *out, FileHandle)
-    PlatFileId id;
-    int ok = plat_file_id(open_get(c->r[1], K_FILE)->file, &id);
+    PlatFileId id = {0};
+    PlatFile *f = open_get(c->r[1], K_FILE)->file;
+    int ok = !f || plat_file_id(f, &id);
     if (ok) st_u64(c->r[0], id.size);
     c->r[0] = ok ? 0 : E_IO;
 }
@@ -194,6 +213,7 @@ static void create_file(Cpu32 *c) {                        // (path, int64 size)
     char path[PLAT_PATH_MAX];
     uint64_t size = arg_pair(c, 2);
     uint32_t e = resolve_write(guest_str(c->r[0]), path);
+    if (undo32_now()) { c->r[0] = e; return; }
     if (!e) {
         int err = 0;
         PlatFile *f = plat_fs_create(path, &err);
@@ -208,7 +228,7 @@ static void create_file(Cpu32 *c) {                        // (path, int64 size)
 static void on_path(Cpu32 *c, int (*fn)(const char *path)) {
     char path[PLAT_PATH_MAX];
     uint32_t e = resolve_write(guest_str(c->r[0]), path);
-    c->r[0] = e ? e : result_of(fn(path));
+    c->r[0] = e || undo32_now() ? e : result_of(fn(path));
 }
 static int delete_changed(const char *path) {
     int e = plat_fs_unlink(path);
@@ -223,6 +243,7 @@ static void rename_entry(Cpu32 *c) {
     char from[PLAT_PATH_MAX], to[PLAT_PATH_MAX];
     uint32_t e = resolve_write(guest_str(c->r[0]), from);
     if (!e) e = resolve_write(guest_str(c->r[1]), to);
+    if (undo32_now()) { c->r[0] = e; return; }
     if (!e) e = result_of(plat_fs_rename(from, to, 1));
     if (!e) { save32_changed(from); save32_changed(to); }
     c->r[0] = e;
@@ -284,7 +305,7 @@ static void read_directory(Cpu32 *c) {                     // (int64 *read, Dire
     uint32_t out = c->r[1];
     int64_t max = (int64_t)((uint64_t)arg_stack(c, 1) << 32 | arg_stack(c, 0)), n = 0;
     for (; n < max && o->at < o->count; n++, o->at++, out += ENTRY_SIZE) {
-        memset((void *)(uintptr_t)out, 0, ENTRY_SIZE);
+        memset(undo32_at(out, ENTRY_SIZE), 0, ENTRY_SIZE);
         strcpy((char *)(uintptr_t)out, o->entry[o->at].name);
         st_u8(out + 0x304, (uint8_t)o->entry[o->at].is_file);
         st_u64(out + 0x308, o->entry[o->at].size);
@@ -300,9 +321,7 @@ static void entry_count(Cpu32 *c) {                        // (int64 *out, Direc
 
 static void close_directory(Cpu32 *c) {
     Open *o = open_get(c->r[0], K_DIR);
-    free(o->entry);
-    o->entry = NULL;
-    __atomic_store_n(&o->kind, K_FREE, __ATOMIC_RELEASE);
+    if (!undo32_now() || o->fleeting) shut(o);
 }
 
 // ---- mounting
@@ -313,6 +332,7 @@ static void mount_save(Cpu32 *c) { c->r[0] = mount(guest_str(c->r[0]), save_dir,
 static void mount_other_save(Cpu32 *c) { c->r[0] = E_NO_TARGET; }
 
 static void commit(Cpu32 *c) {
+    if (undo32_now()) { c->r[0] = 0; return; }
     kern32_away();
     int ok = save32_commit();
     kern32_back();
