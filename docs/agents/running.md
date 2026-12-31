@@ -3,7 +3,7 @@
 How an agent runs a build into gameplay without a person at the controls, captures what the game shows, and reads the
 results without flooding its context. Setting names and file formats live in [settings.md](../settings.md) and
 [controls.md](../controls.md); this page says which to use when. How to judge a performance change:
-[pr-review-kit/02-performance.md](../pr-review-kit/02-performance.md).
+[pr-review-kit/02-performance.md](https://github.com/valentderah/totk-pc-recomp/blob/main/docs/pr-review-kit/02-performance.md).
 
 ## Before the first run
 

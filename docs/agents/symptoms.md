@@ -2,7 +2,7 @@
 
 What a player reports, the causes this port and other Switch ports (nxnative, MacNativeGames, SavageWindRecomp,
 LAS Recomp) found behind it, and the first check. Search by the player's words and by the object. Which of these are
-already fixed here, and where: [pr-review-kit/04-knowledge.md](../pr-review-kit/04-knowledge.md), "Fixed bug classes".
+already fixed here, and where: [pr-review-kit/04-knowledge.md](https://github.com/valentderah/totk-pc-recomp/blob/main/docs/pr-review-kit/04-knowledge.md), "Fixed bug classes".
 GPU semantics behind the graphics rows: [maxwell.md](../maxwell.md). The method around this table:
 [debugging.md](debugging.md).
 

@@ -12,7 +12,7 @@ cheap steps decide as much as they can before the game starts. Each step ends on
    know whether your hardware can show the bug at all. NVIDIA bugs do not reproduce on AMD; RDNA1/2 bugs do not
    reproduce on RDNA3/4 (another driver branch); a Ryzen 7000 iGPU is RDNA2 and runs that branch. When your hardware
    cannot show it, say so and work from the code and the reporter's logs; runs that cannot decide anything are skipped.
-3. **Known already?** Search [symptoms.md](symptoms.md), [pr-review-kit/04-knowledge.md](../pr-review-kit/04-knowledge.md)
+3. **Known already?** Search [symptoms.md](symptoms.md), [pr-review-kit/04-knowledge.md](https://github.com/valentderah/totk-pc-recomp/blob/main/docs/pr-review-kit/04-knowledge.md)
    and [maxwell.md](../maxwell.md) sections 6-7 with the words the player used (black, magenta, flicker, slow motion,
    missing, stale, streaks, stuck) and the object (sky, grass, shadow, fog, HUD, weapon). Then the upstream notes:
    `refs/nxnative/docs`, `refs/MacNativeGames/docs` and the SavageWindRecomp issue tracker (`tools/fetch_refs.sh`
@@ -106,7 +106,7 @@ with sources: [maxwell.md](../maxwell.md), section 7.
 
 ### Windows and Wine host costs
 
-What the hot path must not do, with measured costs: [pr-review-kit/02-performance.md](../pr-review-kit/02-performance.md),
+What the hot path must not do, with measured costs: [pr-review-kit/02-performance.md](https://github.com/valentderah/totk-pc-recomp/blob/main/docs/pr-review-kit/02-performance.md),
 "What the hot path must not do". For debugging, also:
 
 - `SuspendThread` returns at once, but `GetThreadContext` waits until the thread leaves the kernel. A sampler or a

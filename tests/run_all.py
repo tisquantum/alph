@@ -30,8 +30,8 @@ WIN = os.name == 'nt'
 MSYS_BIN = Path(r'C:\msys64\ucrt64\bin')     # clang/gcc for flags_check and excl_mt
 
 
-# The needs that only --all meets: game files, a build, the embeddable Python, a desktop. A compiler (cc) is not one.
-GAME_NEEDS = {'exefs', 'exe', 'romfs', 'embed', 'gui'}
+# The needs that only --all meets: game files, a build, a desktop. A compiler (cc) is not one.
+GAME_NEEDS = {'exefs', 'exe', 'romfs', 'gui'}
 
 
 def interp(venv):
@@ -45,7 +45,7 @@ def interp(venv):
 
 # name: (venv, needs, args, why the need is there)
 #   venv: .venv | .venv-py314 | system (the standalone base interpreter)
-#   needs: None | needs joined by '+' (exefs | exe | romfs | embed | gui | cc | clang | linux-user | ninja)
+#   needs: None | needs joined by '+' (exefs | exe | romfs | gui | cc | clang | linux-user | ninja)
 #   name: the script below tests/, without .py (diff/simd is tests/diff/simd.py)
 TESTS = {
     # ---- no game files, no build ----
@@ -64,17 +64,17 @@ TESTS = {
     'worktree_test':            ('.venv', None, [], ''),
     'run_game_test':            ('.venv', None, [], ''),
     'save_recovery_test':       ('system', 'clang+linux-user', [], 'checks save recovery after a partial deletion'),
-    'installer_test':           ('.venv-py314', None, [], ''),
     'ncz_test':                 ('.venv-py314', None, [], ''),
     'romfs_prompts_test':       ('.venv-py314', None, [], ''),
     'hud_layout_test':          ('.venv-py314', None, [], ''),
-    'release_linux_apprun_test': ('system', None, [], ''),
     'exefs_patches_test':       ('.venv', None, [], ''),
     'exefs_plugins_test':       ('.venv', None, [], ''),
     'lift_cache_test':          ('.venv', None, [], ''),
     'ab_summary_test':          ('.venv', None, [], ''),
     'steam_hidden_test':        ('.venv', 'cc', ['--cc', '<cc>'], 'checks Steam Input controller lists'),
     'settings_doc_check':       ('.venv', None, [], ''),
+    'a32/bindings':             ('.venv', None, [], "compiles Pikmin 3 Deluxe's input map with the ziglang wheel"),
+    'a32/extract':              ('.venv', None, [], 'reads small made-up copies of the game'),
     'mouse_direct_check':       ('.venv', 'cc', ['--cc', '<cc>'], 'compiles its checks with clang'),
     'cheats_vm_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles runtime/cheats.c into a harness with clang'),
     'cheats_tab_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the Cheats tab into a harness with clang'),
@@ -101,10 +101,6 @@ TESTS = {
                                  'replays the modules through Unicorn; needs an unpacked exefs'),
     'mods_romfs_check':         ('.venv', 'exe+romfs', ['--exe', '<exe>', '--version', 'v143', '--romfs', '<romfs>'],
                                  'runs the built totk.exe against a mod layout, on the extracted romfs'),
-    'installer_e2e':            ('.venv-py314', 'embed', [],
-                                 'the release launcher runs installer on the embeddable Python'),
-    'installer_gui_test':       ('.venv-py314', 'gui', [],
-                                 'drives the installer window; needs an interactive desktop'),
 }
 
 
@@ -157,13 +153,6 @@ def find_romfs():
     return None
 
 
-def find_embed():
-    for c in (ROOT / 'build' / 'py314-embed',):
-        if (c / ('python.exe' if WIN else 'bin/python3')).exists():
-            return c
-    return None
-
-
 def find_cc():
     """The compiler the differential harness uses: CC, MSYS2 UCRT64, or clang on PATH."""
     cc = os.environ.get('CC')
@@ -195,10 +184,6 @@ def resolve(needs):
             p = find_romfs()
             if p is None: missing.append('no extracted romfs index (run tools/extract.py)')
             else: vals['<romfs>'] = str(p)
-        elif need == 'embed':
-            p = find_embed()
-            if p is None: missing.append('no build/py314-embed (tools/make_release.py makes it)')
-            else: vals['<embed>'] = str(p)
         elif need == 'cc':
             p = find_cc()
             if p is None: missing.append('no clang (MSYS2 UCRT64 on Windows)')

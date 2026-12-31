@@ -1,6 +1,6 @@
 # Performance pull requests
 
-What a pull request that makes the game faster has to show, and why. CONTRIBUTING.md, "Pull requests", lists the steps; this page gives the reasons and the rules for reading the numbers. Reviewers apply the same rules ([pr-review-kit/02-performance.md](pr-review-kit/02-performance.md)).
+What a pull request that makes the game faster has to show, and why. CONTRIBUTING.md, "Pull requests", lists the steps; this page gives the reasons and the rules for reading the numbers. Reviewers apply the same rules ([pr-review-kit/02-performance.md](https://github.com/valentderah/totk-pc-recomp/blob/main/docs/pr-review-kit/02-performance.md)).
 
 ## Safety comes first
 
@@ -41,5 +41,5 @@ A pull request that bundles several small cuts shows the whole set against off f
 
 - A gain that rests on one run, one block order, or a frame number from a different day, exe or machine state.
 - A speedup with no switch, or one that can only be reached by disabling a feature for a vendor.
-- State the change can corrupt, memory that grows with play time, new waits or file access on the game or render threads ([pr-review-kit/02-performance.md](pr-review-kit/02-performance.md), "What the hot path must not do").
+- State the change can corrupt, memory that grows with play time, new waits or file access on the game or render threads ([pr-review-kit/02-performance.md](https://github.com/valentderah/totk-pc-recomp/blob/main/docs/pr-review-kit/02-performance.md), "What the hot path must not do").
 - A change that is faster on the author's PC and slower or unverified on weak hardware without saying so.
