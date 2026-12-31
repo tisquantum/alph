@@ -52,7 +52,7 @@ def fetch(src):
 def zig_build(src):
     """What the Makefiles build, in one command. mbedtls's debug and test sources are not among its library's."""
     zig = [sys.executable, '-m', 'ziglang']
-    system = ['-target', 'x86_64-linux-musl', '-static', '-s']       # runs on any Linux
+    system = ['-target', 'x86_64-linux-gnu.2.31', '-s']      # the glibc of tools/build_alph.py
     if WIN:
         subprocess.run([*zig, 'rc', '--', str(src / 'hactool.rc'), str(src / 'hactool.res')], check=True, cwd=src)
         system = [str(src / 'hactool.res'), '-lbcrypt', '-lws2_32']

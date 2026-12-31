@@ -14,7 +14,7 @@ Code may be copied only from projects under MIT, BSD, ISC, zlib or Apache-2.0. E
 
 ## Reporting a problem
 
-Use the issue form, with `data\logs\alph.log`. Copy the log before you start the game again; the four before it are kept as `alph-1.log` and so on. A build that failed is in `data\logs\build.log`.
+Use the issue form, with `data\logs\alph.log`. Copy the log before you start the game again; the four before it are kept as `alph-1.log` and so on. A build that failed is in `data\logs\build.log`. On Linux the logs are in `~/.local/share/alph/logs`.
 
 ## Pull requests
 

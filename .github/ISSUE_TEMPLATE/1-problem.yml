@@ -16,7 +16,7 @@ body:
     id: system
     attributes:
       label: Your PC
-      placeholder: Windows version, processor, graphics card and its driver version
+      placeholder: Windows version, or Linux distribution, kernel (uname -r) and desktop; processor, graphics card and its driver version
     validations:
       required: true
   - type: textarea
@@ -35,6 +35,6 @@ body:
     id: log
     attributes:
       label: Log
-      description: Drag data\logs\alph.log here, or data\logs\build.log when the setup failed. Copy it before you start the game again.
+      description: Drag data\logs\alph.log here, or data\logs\build.log when the setup failed. On Linux they are in ~/.local/share/alph/logs. Copy it before you start the game again.
     validations:
       required: true

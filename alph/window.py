@@ -21,7 +21,7 @@ class Build:
     """prepare.py in a process of its own; its lines come out of a queue, and None at the end."""
     def __init__(self, data, chosen):
         self.lines = queue.Queue()
-        command = [sys.executable, '-m', 'alph', '--prepare', f'--data={data}', *(f'--{k}={v}' for k, v in chosen.items())]
+        command = [sys.executable, '-P', '-m', 'alph', '--prepare', f'--data={data}', *(f'--{k}={v}' for k, v in chosen.items())]
         self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                         encoding='utf-8', errors='replace', start_new_session=True)
         threading.Thread(target=self._read, daemon=True).start()
@@ -47,7 +47,9 @@ class Window:
         self.root = tkinter.Tk(className=TITLE)
         self.root.title(TITLE)
         self.root.resizable(False, False)
-        ttk.Style(self.root).theme_use('clam')
+        style = ttk.Style(self.root)
+        style.theme_use('clam')
+        style.configure('Horizontal.TProgressbar', background='#5a9e3c')
         self.frame, self.build, self.result = None, None, None
         self.root.protocol('WM_DELETE_WINDOW', self.close)
 

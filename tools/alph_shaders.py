@@ -48,7 +48,7 @@ def build_library(out):
     dll = out / 'yaz0.dll'
     source = ROOT / 'tools' / 'yaz0.c'
     if not dll.is_file() or dll.stat().st_mtime < source.stat().st_mtime:
-        subprocess.run([sys.executable, '-m', 'ziglang', 'cc', '-O2', '-s', '-shared', str(source), '-o', str(dll)], check=True)
+        subprocess.run([sys.executable, '-m', 'ziglang', 'cc', '-O2', '-s', '-fdeclspec', '-shared', str(source), '-o', str(dll)], check=True)
         (out / 'yaz0.lib').unlink(missing_ok=True)
     os.environ[LIBRARY] = str(dll)
 

@@ -27,7 +27,7 @@ From then on the same program starts the game. The game (title `0100F4C009322000
 
 **Your PC** needs 64-bit Windows 10 or 11, a processor with AVX2 (Intel Core of 2013, AMD Ryzen, or later), a graphics card with Vulkan 1.3 and 25 GB of free space. Windows N also needs Microsoft's Media Feature Pack for the movies. Alph was made and tested on Windows 11 with an NVIDIA card; reports from other PCs are welcome. 
 
-On Linux it needs kernel 6.7, glibc 2.35 (Ubuntu 22.04, Debian 12, Fedora 36, SteamOS 3 or later) and FUSE to start the AppImage; without FUSE, unpack it with `--appimage-extract` and start `squashfs-root/AppRun`. The movies use the system's FFmpeg (`libavcodec`) and are skipped without it.
+On Linux it needs kernel 6.7 or later (Ubuntu 24.04, Debian 13 and Fedora 40 have one; `uname -r` tells yours), glibc 2.35 and FUSE to start the AppImage; without FUSE, unpack it with `--appimage-extract` and start `squashfs-root/AppRun`. The movies use the system's FFmpeg (`libavcodec`) and are skipped without it.
 
 **[RecompLauncher](https://recomplauncher.com)** can set Alph up too: every release carries the file it reads (`recomplauncher.json`).
 
