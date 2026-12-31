@@ -147,6 +147,16 @@ void frame_step_present(uint64_t t, int interval) { (void)t, (void)interval; }
 int64_t frame_step_world_us(void) { return -1; }
 uint64_t frame_step_ticks(void) { return gfx_counters.frames; }   // the times of an input script are frames shown
 
+// ---- internal_resolution in alph.ini: the back end makes the picture's render targets so many times larger on each side.
+// The game knows nothing of it, so two players online can differ in it.
+void gfx32_picture(int w, int h) {
+    int scale = cfg_int("TOTK_INTERNAL_RESOLUTION");
+    scale = scale < 1 ? 1 : scale > 4 ? 4 : scale;
+    vk_picture_scale = (struct VkPictureScale){(uint32_t)w, (uint32_t)h, (uint32_t)scale};
+    vk_image_keep_mib = 512u * (uint32_t)scale;
+    if (scale > 1) rt_log("screen: drawn at %dx%d, %d times the game's %dx%d", w * scale, h * scale, scale, w, h);
+}
+
 // ---- parts this program does not have
 void movie_tick(Cpu *c) { (void)c; }
 void res_present(Cpu *c) { (void)c; }

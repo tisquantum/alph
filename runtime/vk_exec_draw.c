@@ -40,7 +40,7 @@
 #define SUPPORT_BYTES 1488u   // Ryujinx SupportBuffer (std140): alpha_test, is_bgra[8], viewport_inverse, viewport_size, ...;
                               // 1408 pcss, 1424 shadow_spread, 1440 pcss_depth and 1456 pcss_scale (translator patches 0010,
                               // 0011, 0017), 1472 HDR (support_fill)
-#define SUP_IN 11             // support_in: viewport size, point size, then pcss_depth and pcss_scale per cascade
+#define SUP_IN 12             // support_in: viewport size, point size, pcss_depth and pcss_scale per cascade, target scale
 #define NVN_STAGE_VS 0
 #define NVN_STAGE_FS 1
 #define NVN_STAGE_CS 5
@@ -3043,13 +3043,15 @@ static VkDescriptorSet alloc_set_batched(VkExec *ex, VkDescriptorSetLayout layou
 static const float *pcss_params(void);
 static void pcss_cascades(const VkExec *ex, float out[8]);
 
-// What support_fill reads: viewport size, point size, and the soft shadows' per-cascade factors (pcss_cascades).
+// What support_fill reads: viewport size, point size, the soft shadows' per-cascade factors (pcss_cascades), and how much
+// larger than the game's the targets are.
 static void support_in(const VkExec *ex, float in[SUP_IN]) {
     float k = ex->pass_scale > 1 ? (float)ex->pass_scale : 1.0f;
     in[0] = ex->in_pass && ex->has_vp ? ex->vp[0][2] * k : (float)ex->pass_w;
     in[1] = ex->in_pass && ex->has_vp ? ex->vp[0][3] * k : (float)ex->pass_h;
-    in[2] = ex->point_size > 0 ? ex->point_size : 1.0f;
+    in[2] = (ex->point_size > 0 ? ex->point_size : 1.0f) * k;
     pcss_cascades(ex, in + 3);
+    in[11] = k;
 }
 
 // TOTK_PCSS (percent, 0 = off): the pcss field of the support buffer, which translator patch 0010 reads in every
@@ -3182,7 +3184,10 @@ static void support_fill(uint8_t *b, const float in[SUP_IN]) {
     memcpy(b + 1408, pcss_params(), 16);   // pcss (translator patch 0010): soft sun shadows in the cascade compares
     memcpy(b + 1424, shadow_spread_params(), 16);    // shadow_spread (translator patch 0011): sun shadow filter width
     memcpy(b + 1440, in + 3, 32);   // pcss_depth and pcss_scale (translator patch 0017): soft shadows per cascade
-    for (int i = 0; i < 73; i++) memcpy(b + 192 + 16 * i, &one, 4);   // render scale 1: the host renders at guest size
+    // Render scale: the first is the targets', by which fragment shaders divide gl_FragCoord. Those of the textures and
+    // images (by texel fetch, size query and image access) stay 1: no image made larger is used that way.
+    memcpy(b + 192, in + 11, 4);
+    for (int i = 1; i < 73; i++) memcpy(b + 192 + 16 * i, &one, 4);
     if (vk_hdr_wanted()) {   // read by the HDR tonemap only (shaders/hdr_tonemap.frag), which declares it past the translator's
         float hdr[4];
         vk_hdr_support(hdr);

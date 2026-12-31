@@ -63,6 +63,14 @@ The game composes 3D and layouts alike for 1280x720, so the picture itself becom
 
 The HUD stays in the middle 16:9 of a wide picture instead of moving to its edges. In split screen on one machine this puts the first player's a quarter of the way into their half; online it is placed for each player's own screen.
 
+## Internal resolution
+
+`internal_resolution` in `alph.ini` (or `TOTK_INTERNAL_RESOLUTION`), read at the start, draws the picture 1 to 4 times larger on each side than the game's: 1 is 1280x720 as on the console, 2 is 2560x1440, 3 is 3840x2160 and 4 is 5120x2880, each wider or taller with `aspect_ratio`.
+
+The game knows nothing of it. The Vulkan back end alone makes the images of the picture's render targets larger (`picture_scale_of` in `vk_texture.c`) and scales what refers to their pixels: viewports, scissors, copies, read-backs, the crop at present, sample counts of occlusion queries, and `gl_FragCoord` in the shaders. The game's memory, layouts and random numbers stay as they are, so two players online can choose different ones.
+
+Larger are the targets with the picture's full height, those of four fifths of it (1024x576, which some scenes are drawn at) and the KopPad's 854x480. A pass must not mix larger targets with others; the log says so when one does. Those of half the size and less keep theirs, as they hold blurs whose samples lie a fixed part of the picture apart: enlarged, the depth of field showed streaks. The shadow map keeps its size too.
+
 ## Frame rate
 
 Without a setting the game shows its own 30 frames a second. `frame_rate` in `alph.ini` (or `TOTK_FRAME_RATE`), read at the start, asks for another rate, 60, 90, 120, 144 or any other. Every frame is a real one: nothing is interpolated. The game still decides what happens 30 times a second, and the frames between two such steps run its own code for what is seen to move, each by its own share of a step (`runtime/a32/frame32.c`; the places in the game's code are `HOOKS` in `recomp/a32/screen.py`). At 144 a step is followed by 3 or 4 such frames.

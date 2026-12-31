@@ -422,6 +422,33 @@ static int shadow_scale_of(const nvn_texdesc *d, const TexVkFormat *f, uint32_t 
     return d->width * (uint32_t)scale <= most ? scale : 1;
 }
 
+// The same for the render targets of the game's picture, so that it is drawn at a higher resolution than the game knows
+// of (Alph's internal_resolution, a32/screen32.c). A target belongs to the picture by its size: the whole height, and up
+// to the whole width, as the halves of a split screen have. In some scenes Pikmin 3 draws at four fifths of the size
+// (1024x576), sharing passes with the whole one, and 854x480 is the picture it draws for the KopPad. Those
+// of half the size and less keep theirs: they hold blurs (depth of field, bloom), whose samples lie a fixed part of the
+// picture apart, and in a larger target the gaps between them showed as streaks. Left out are textures the CPU fills,
+// compressed ones, and those that shaders write as images, by texel.
+struct VkPictureScale vk_picture_scale;
+static int picture_scale_of(const nvn_texdesc *d, const TexVkFormat *f, uint32_t samples, int mirrored) {
+    uint32_t w = vk_picture_scale.w, h = vk_picture_scale.h, scale = vk_picture_scale.scale;
+    if (scale <= 1 || mirrored || samples > 1 || (d->flags & NVN_TEXTURE_FLAGS_IMAGE)) return 1;
+    int bw, bh;
+    if (f->astc_bw || f->expand_rgb || !nvn_fmt_bpb(d->format, &bw, &bh) || bw != 1 || bh != 1) return 1;
+    if (d->target != NVN_TEXTURE_TARGET_2D && d->target != NVN_TEXTURE_TARGET_2D_ARRAY && d->target != NVN_TEXTURE_TARGET_RECTANGLE)
+        return 1;   // an array: the light of the lamps, a layer each for diffuse and specular
+    int whole = d->height == h && d->width <= w && d->width >= w / 4;
+    uint32_t w4 = w * 4 / 5, h4 = h * 4 / 5;   // the game rounds them up, to 8 pixels at most
+    int fifths = d->height >= h4 && d->height < h4 + 8 && d->width < w4 + 8 && d->width >= w / 5;
+    if (!whole && !fifths && !(d->width == 854 && d->height == 480)) return 1;
+    uint32_t most = vk_ctx()->props.limits.maxImageDimension2D;   // one scale for all, as the targets of a pass share it
+    while (scale > 1 && w * scale > most) scale--;
+    static int said;
+    if (scale < vk_picture_scale.scale && !__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
+        rt_log("vk: images of the device end at %u, so the picture is drawn %u times larger, not %u", most, scale, vk_picture_scale.scale);
+    return (int)scale;
+}
+
 // defer_init: the caller records the image's first transition (init_image or alias_copy).
 static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     static volatile int32_t n_unmapped, n_unsupported, n_failed, n_unbound, n_thick;
@@ -450,6 +477,7 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     default: break;
     }
     int scale = shadow_scale_of(d, &f, d->samples > 1 ? (uint32_t)d->samples : 1, tex_mirrored(t));
+    if (scale == 1) scale = picture_scale_of(d, &f, d->samples > 1 ? (uint32_t)d->samples : 1, tex_mirrored(t));
     w *= (uint32_t)scale, h *= (uint32_t)scale;
     uint32_t levels = umax(d->levels, 1), most = 1;
     for (uint32_t s = umax(umax(w, h), depth); s > 1; s >>= 1) most++;
@@ -2346,6 +2374,7 @@ typedef struct {
     size_t slice, ib;   // ib: bytes per texel of an expanded RGB image, 0 when the image holds the storage layout
     size_t bytes;       // the size of the staging buffer: slice times the depth of the region
     uint32_t w;
+    uint32_t k;         // VkTexImage.scale: the staging buffer holds k x k texels for each of the region
     VkImageAspectFlags aspect;
 } TexRead;
 
@@ -2364,8 +2393,9 @@ static int texels_read_plan(Tex *e, const Region *g, const NVNcopyRegion *r, Tex
     if (g->level >= e->pub.levels) return 0;
     uint32_t w = (uint32_t)r->width, h = (uint32_t)r->height;
     t->w = w;
+    t->k = e->pub.scale > 1 ? e->pub.scale : 1;
     t->ib = e->f.expand_rgb ? (size_t)g->bpb / 3 * 4 : 0;
-    t->slice = t->ib ? (size_t)w * h * t->ib : g->wb * g->hb;
+    t->slice = (t->ib ? (size_t)w * h * t->ib : g->wb * g->hb) * t->k * t->k;
     t->bytes = t->slice * (size_t)g->nz;
     return 1;
 }
@@ -2374,11 +2404,12 @@ static int texels_read_plan(Tex *e, const Region *g, const NVNcopyRegion *r, Tex
 static void texels_read_copy_cmd(VkCommandBuffer cb, Tex *e, const Region *g, const NVNcopyRegion *r, const TexRead *t) {
     VkBufferImageCopy *rg = calloc((size_t)g->nz, sizeof *rg);
     if (!rg) rt_fatal("vk: out of memory for a texture read");
+    int32_t k = (int32_t)t->k;
     for (int z = 0; z < g->nz; z++)
         rg[z] = (VkBufferImageCopy){.bufferOffset = t->slice * (size_t)z,
                                     .imageSubresource = {t->aspect, g->level, g->is3d ? 0 : g->layer0 + (uint32_t)r->zoffset + (uint32_t)z, 1},
-                                    .imageOffset = {r->xoffset, r->yoffset, g->is3d ? r->zoffset + z : 0},
-                                    .imageExtent = {t->w, (uint32_t)r->height, 1}};
+                                    .imageOffset = {r->xoffset * k, r->yoffset * k, g->is3d ? r->zoffset + z : 0},
+                                    .imageExtent = {t->w * t->k, (uint32_t)r->height * t->k, 1}};
     vkCmdCopyImageToBuffer(cb, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, t->sb, (uint32_t)g->nz, rg);
     free(rg);
 }
@@ -2398,6 +2429,21 @@ static int texels_read_record(Tex *e, const Region *g, const NVNcopyRegion *r, T
     return 1;
 }
 
+// One row of the game's texels from the k rows of a larger image: the mean of each k x k for four 8-bit channels, else
+// the texel in the middle, as depths and packed or float channels have no mean of their bytes.
+static void shrink_row(const uint8_t *s, uint8_t *m, uint32_t w, uint32_t k, size_t bpb, int mean) {
+    size_t row = (size_t)w * k * bpb;
+    for (uint32_t x = 0; x < w; x++, m += bpb) {
+        const uint8_t *from = s + (size_t)x * k * bpb;
+        if (!mean) { memcpy(m, from + row * (k / 2) + bpb * (k / 2), bpb); continue; }
+        for (int c = 0; c < 4; c++) {
+            uint32_t sum = 0;
+            for (uint32_t i = 0; i < k * k; i++) sum += from[row * (i / k) + 4 * (i % k) + (size_t)c];
+            m[c] = (uint8_t)((sum + k * k / 2) / (k * k));
+        }
+    }
+}
+
 // The rows of a finished read into caller memory; the staging buffer stays.
 static void texels_read_rows(const Tex *e, const Region *g, const TexRead *t, uint8_t *mem) {
     VkCtx *c = vk_ctx();
@@ -2405,8 +2451,10 @@ static void texels_read_rows(const Tex *e, const Region *g, const TexRead *t, ui
     for (int z = 0; z < g->nz; z++) {
         const uint8_t *s = t->stg + t->slice * (size_t)z;
         uint8_t *m = mem + (size_t)z * g->img;
+        int lf = linear_format(e->t.d.format), mean = lf == NVN_FORMAT_RGBA8 || lf == NVN_FORMAT_BGRA8;
         for (size_t y = 0; y < g->hb; y++) {
-            if (t->ib) shrink_rgb(e->t.d.format, s + y * t->w * t->ib, m + y * g->row, t->w);
+            if (t->k > 1) shrink_row(s + y * g->wb * t->k * t->k, m + y * g->row, t->w, t->k, (size_t)g->bpb, mean);
+            else if (t->ib) shrink_rgb(e->t.d.format, s + y * t->w * t->ib, m + y * g->row, t->w);
             else memcpy(m + y * g->row, s + y * g->wb, g->wb);
         }
     }
@@ -2427,6 +2475,7 @@ struct VkTexWrite {
     TexVkFormat f;                // the entry's format; an entry of the same key has the same one
     VkImageAspectFlags aspect;
     uint32_t w, h;
+    uint32_t k;                   // VkTexImage.scale: each texel fills k x k of the image
     size_t slice;                 // bytes per depth slice in the staging buffer
     int agpu, bc_cut;             // agpu: raw ASTC blocks decoded by vk_astc_record; bc_cut: a BC3 region it cannot take
     VkBuffer sb;
@@ -2445,7 +2494,8 @@ static int texels_write_plan(Tex *e, const Region *g, const NVNcopyRegion *r, Vk
     int rgb = e->f.expand_rgb, astc = e->f.astc_bw != 0;
     w->agpu = astc && vk_astc_gpu();
     size_t ib = w->agpu ? 0 : astc ? 4 : rgb ? (size_t)g->bpb / 3 * 4 : 0;
-    w->slice = ib ? (size_t)w->w * w->h * ib : g->wb * g->hb;   // agpu: the raw blocks, decoded by vk_astc_record
+    w->k = e->pub.scale > 1 ? e->pub.scale : 1;
+    w->slice = (ib ? (size_t)w->w * w->h * ib : g->wb * g->hb) * w->k * w->k;   // agpu: the raw blocks, decoded by vk_astc_record
     // A BC3 image takes whole 4x4 blocks, or a part that ends on the mip's edge; a region of a 5x5 or 6x6 footprint
     // may end inside a block (vk_astc_record checks the start corner).
     uint32_t mw = e->t.d.width >> g->level, mh = e->t.d.height >> g->level;
@@ -2462,7 +2512,11 @@ static void texels_write_fill(VkTexWrite *w, const uint8_t *mem) {
     for (int z = 0; z < g->nz; z++) {
         uint8_t *s = stg + w->slice * (size_t)z;
         const uint8_t *m = mem + (size_t)z * g->img;
-        if (w->agpu) {
+        if (w->k > 1) {
+            size_t k = w->k, b = (size_t)g->bpb, big = g->wb * k;
+            for (size_t y = 0; y < g->hb * k; y++)
+                for (size_t x = 0; x < w->w * k; x++) memcpy(s + y * big + x * b, m + y / k * g->row + x / k * b, b);
+        } else if (w->agpu) {
             for (size_t y = 0; y < g->hb; y++) memcpy(s + y * g->wb, m + y * g->row, g->wb);
         } else if (astc) {
             uint8_t *tight = malloc(g->wb * g->hb);
@@ -2489,8 +2543,8 @@ static void texels_write_record(Tex *e, const VkTexWrite *w) {
     for (int z = 0; z < g->nz; z++)
         rg[z] = (VkBufferImageCopy){.bufferOffset = w->slice * (size_t)z,
                                     .imageSubresource = {w->aspect, g->level, g->is3d ? 0 : g->layer0 + (uint32_t)r->zoffset + (uint32_t)z, 1},
-                                    .imageOffset = {r->xoffset, r->yoffset, g->is3d ? r->zoffset + z : 0},
-                                    .imageExtent = {w->w, w->h, 1}};
+                                    .imageOffset = {r->xoffset * (int32_t)w->k, r->yoffset * (int32_t)w->k, g->is3d ? r->zoffset + z : 0},
+                                    .imageExtent = {w->w * w->k, w->h * w->k, 1}};
     VkCommandBuffer cb = vk_upload_begin();
     barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     int done = 0;

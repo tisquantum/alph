@@ -145,7 +145,7 @@ static uint64_t oq_count;                // completion thread: samples since the
 
 // Batch occlusion query resets/reports of a submission or chunk into one completion callback (TOTK_OQ_BATCH=0 disables)
 // so vkGetQueryPoolResults and vkResetQueryPool run over contiguous query runs instead of once per query.
-typedef struct { uint64_t addr; uint32_t q_first, q_count; uint8_t reset, lost; } OqOp;
+typedef struct { uint64_t addr; uint32_t q_first, q_count; uint8_t reset, lost, scale; } OqOp;   // scale: VkExec.oq_scale
 typedef struct { uint32_t nops, nq; } OqBatch;
 static int oq_batch_on = -1;
 
@@ -188,7 +188,9 @@ static void oq_close(VkExec *ex) {
 }
 
 void vk_exec_oq_draw(VkExec *ex) {
-    if (!ex->oq_counting || ex->oq_open >= 0) return;
+    if (!ex->oq_counting) return;
+    ex->oq_scale = ex->pass_scale;
+    if (ex->oq_open >= 0) return;
     uint32_t q = __atomic_fetch_add(&oq_next, 1, __ATOMIC_RELAXED) % OQ_N;   // threads recording chunks take slots too
     if (__atomic_exchange_n(&oq_busy[q], 1, __ATOMIC_ACQUIRE)) {
         warn_once(W_QUERY, "occlusion query ring full: draws left uncounted");
@@ -283,7 +285,8 @@ static void oq_batch_cb(void *arg) {
         else {
             uint64_t sum = 0;
             for (uint32_t k = 0; k < op->q_count; k++) sum += vals[op->q_first + k];
-            oq_count += sum;
+            uint64_t more = op->scale > 1 ? (uint64_t)op->scale * op->scale : 1;
+            oq_count += (sum + more - 1) / more;           // up: what is seen at all stays seen
             if (op->lost && !oq_count) oq_count = 1;
             if (op->addr) {
                 uint64_t t0 = kern_now_ns();
@@ -307,7 +310,8 @@ static void oq_segment(VkExec *ex, uint64_t addr, int reset) {
         ex->oq_ops = realloc(ex->oq_ops, sizeof(OqOp) * ex->oq_capops);
         if (!ex->oq_ops) rt_fatal("vk: out of memory");
     }
-    ((OqOp *)ex->oq_ops)[ex->oq_nops++] = (OqOp){addr, ex->oq_seg_base, ex->oq_nseg - ex->oq_seg_base, (uint8_t)reset, (uint8_t)ex->oq_lost};
+    ((OqOp *)ex->oq_ops)[ex->oq_nops++] = (OqOp){addr, ex->oq_seg_base, ex->oq_nseg - ex->oq_seg_base, (uint8_t)reset, (uint8_t)ex->oq_lost,
+                                                  (uint8_t)ex->oq_scale};
     ex->oq_seg_base = ex->oq_nseg;
     ex->oq_lost = 0;
     if (!batch) oq_flush_ops(ex);
@@ -470,6 +474,8 @@ static int cond_enabled(const p_render_cond *c) {
 
 // ---- textures
 
+static int int_format(VkFormat f);
+
 typedef struct {
     const VkTexImage *img;
     VkImageAspectFlags aspect;
@@ -505,7 +511,7 @@ static int sub_resolve(const tex_t *t, const view_t *v, int has_v, const NVNcopy
     s->level = has_v && v->set_levels ? v->base_level : 0;
     s->layer0 = has_v && v->set_layers ? v->min_layer : 0;
     uint32_t lw = max1(img->width >> s->level), lh = max1(img->height >> s->level);
-    int k = img->scale > 1 ? img->scale : 1;   // a larger shadow map: the game's region in its texels
+    int k = img->scale > 1 ? img->scale : 1;   // a larger image: the game's region in its texels
     s->x = r->xoffset * k, s->y = r->yoffset * k, s->z = r->zoffset;
     s->nz = r->depth > 0 ? (uint32_t)r->depth : 1;
     s->w = r->width > 0 ? (uint32_t)r->width * k : defaults_to_level ? (s->x < (int32_t)lw ? lw - (uint32_t)s->x : 0) : 0;
@@ -562,11 +568,84 @@ static int buffer_side(const VkExec *ex, const Sub *s, uint64_t addr, uint64_t *
     return 1;
 }
 
+// A buffer holds the game's texels and an image made larger has more, so the copy goes through an image of the game's
+// size and a blit.
+typedef struct { VkImage i; VmaAllocation a; } StandIn;
+static void free_stand_in(void *arg) {   // completion thread
+    StandIn *t = arg;
+    vmaDestroyImage(vk_ctx()->vma, t->i, t->a);
+    free(t);
+}
+static void copy_buffer_larger(VkExec *ex, const p_copy_b2t *p, const Sub *s, int to_image) {
+    int32_t k = s->img->scale;
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, s->img->format, &fp);
+    VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    if (s->w % (uint32_t)k || s->h % (uint32_t)k || s->img->type != VK_IMAGE_TYPE_2D || (fp.optimalTilingFeatures & need) != need) {
+        warn_once(W_REGION, "buffer copy of a larger image (format %d, %ux%u): skipped", (int)s->img->format, s->w, s->h);
+        return;
+    }
+    Sub g = *s;   // the game's region, for the buffer's side
+    g.w /= (uint32_t)k, g.h /= (uint32_t)k;
+    uint64_t size;
+    VkBufferImageCopy c;
+    VkMemSpan m;
+    if (!buffer_side(ex, &g, p->src, &size, &c, &m)) return;
+    StandIn *t = calloc(1, sizeof *t);
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = s->img->format,
+                            .extent = {g.w, g.h, 1}, .mipLevels = 1, .arrayLayers = g.nz, .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (!t || vmaCreateImage(vk_ctx()->vma, &ci, &ai, &t->i, &t->a, NULL) != VK_SUCCESS) {
+        free(t);
+        warn_once(W_REGION, "buffer copy of a larger image: no memory for its stand-in, skipped");
+        return;
+    }
+    vk_completion_add_free(ex->fence, free_stand_in, t);
+    VK_AHEAD_READ(m, p->src, size, to_image ? VK_MUSE_COPY_SRC : VK_MUSE_GPU_WRITE);
+    vk_mem_count(m.cls, to_image ? VK_MUSE_COPY_SRC : VK_MUSE_GPU_WRITE, size);
+    vk_exec_pass_end(ex);
+    vk_exec_barrier(ex);
+    VkImageMemoryBarrier2 ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_NONE,
+                                .dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                .image = t->i, .subresourceRange = {s->img->aspect, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS}};
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                           .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                           .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT};
+    VkDependencyInfo first = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &ib};
+    VkDependencyInfo then = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    c.imageSubresource = (VkImageSubresourceLayers){s->aspect, 0, 0, g.nz}, c.imageOffset = (VkOffset3D){0, 0, 0};
+    VkImageBlit bl = {0};
+    VkImageSubresourceLayers large = sub_layers(s);
+    VkOffset3D lo = {s->x, s->y, 0}, hi = {s->x + (int32_t)s->w, s->y + (int32_t)s->h, 1}, end = {(int32_t)g.w, (int32_t)g.h, 1};
+    vkCmdPipelineBarrier2(ex->cb, &first);
+    if (to_image) {
+        bl.srcSubresource = c.imageSubresource, bl.srcOffsets[1] = end;
+        bl.dstSubresource = large, bl.dstOffsets[0] = lo, bl.dstOffsets[1] = hi;
+        vkCmdCopyBufferToImage(ex->cb, m.buffer, t->i, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        vkCmdPipelineBarrier2(ex->cb, &then);
+        vkCmdBlitImage(ex->cb, t->i, VK_IMAGE_LAYOUT_GENERAL, s->img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_NEAREST);
+    } else {
+        bl.srcSubresource = large, bl.srcOffsets[0] = lo, bl.srcOffsets[1] = hi;
+        bl.dstSubresource = c.imageSubresource, bl.dstOffsets[1] = end;
+        int linear = s->aspect == VK_IMAGE_ASPECT_COLOR_BIT && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
+        vkCmdBlitImage(ex->cb, s->img->image, VK_IMAGE_LAYOUT_GENERAL, t->i, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
+                       linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        vkCmdPipelineBarrier2(ex->cb, &then);
+        vkCmdCopyImageToBuffer(ex->cb, t->i, VK_IMAGE_LAYOUT_GENERAL, m.buffer, 1, &c);
+    }
+    ex->recorded++;
+    if (to_image) vk_texture_gpu_written(p->tex);
+    else vk_mem_gpu_wrote(&m, size), note_gpu_write(ex, p->src, size);
+}
+
 static void copy_buffer_image(VkExec *ex, const p_copy_b2t *p, int to_image) {
     Sub s;
     if (!sub_resolve(p->tex, &p->view, p->has_view, &p->r, 1, &s)) return;
-    if (s.img->scale > 1) {   // the buffer holds the game's texel count, the image more
-        warn_once(W_REGION, "buffer copy of a shadow map enlarged by TOTK_SHADOW_SCALE: skipped");
+    if (s.img->scale > 1) {
+        copy_buffer_larger(ex, p, &s, to_image);
         return;
     }
     uint64_t size;
@@ -615,7 +694,8 @@ static void copy_t2t(VkExec *ex, const p_copy_t2t *p) {
         bl.srcOffsets[1] = (VkOffset3D){s.x + (int32_t)s.w, s.y + (int32_t)s.h, is3d ? s.z + (int32_t)s.nz : 1};
         bl.dstOffsets[0] = sub_offset(&d);
         bl.dstOffsets[1] = (VkOffset3D){d.x + (int32_t)d.w, d.y + (int32_t)d.h, is3d ? d.z + (int32_t)d.nz : 1};
-        int linear = (p->flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT) && s.aspect == VK_IMAGE_ASPECT_COLOR_BIT;
+        int down = s.img->scale > d.img->scale && same_format && !int_format(s.img->format);   // a larger image into a plain one
+        int linear = ((p->flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT) || down) && s.aspect == VK_IMAGE_ASPECT_COLOR_BIT;
         vkCmdBlitImage(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, d.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
                        linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     }

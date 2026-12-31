@@ -204,6 +204,7 @@ typedef struct VkExec {
     void *oq_ops;                        // batched OqOp entries flushed at submission/chunk end
     uint32_t oq_nops, oq_capops;
     int oq_lost;                         // the segment missed a draw (ring full)
+    uint32_t oq_scale;                   // pass_scale of the last draw counted: its samples are scale^2 the game's
 
     struct VkExecDraw *draw;             // vk_exec_draw.c, made on the context's first draw op
 

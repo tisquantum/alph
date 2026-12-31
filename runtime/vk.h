@@ -536,6 +536,9 @@ VkResult vk_texture_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocati
 // How many MiB of such images, dropped and done with by the GPU, wait for a request with the same create info instead of
 // being destroyed. 0 (the default): none.
 extern uint32_t vk_image_keep_mib;
+// Render targets of a picture of picture_w x picture_h are made scale times larger on each side (vk_texture.c
+// picture_scale_of). Set before the first texture is used; scale 0 or 1: off (always for TotK, see resolution.c).
+extern struct VkPictureScale { uint32_t w, h, scale; } vk_picture_scale;
 // Fallback texture allocation when vk_texture_image and a retry after vk_oom_release() are still out of memory:
 // first bypasses the 64 MiB texture pool (AUTO_PREFER_DEVICE), then falls back to AUTO_PREFER_HOST (vk_memory.c).
 VkResult vk_texture_image_fallback(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc, int *in_host);
@@ -635,8 +638,8 @@ typedef struct {
     uint8_t fb_usage;              // created with ATTACHMENT_FEEDBACK_LOOP usage (VK_FEEDBACK_LAYOUT, attachable images)
     uint8_t fb_learned;            // a draw sampled it while it was a written attachment of the open pass: its passes
                                    // attach it in ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT (vk_exec.c vk_exec_pass_begin)
-    uint8_t scale;                 // 1, or TOTK_SHADOW_SCALE for a shadow map made larger than the game's (vk_texture.c
-                                   // shadow_scale_of): width and height above are the larger ones, the game's regions
+    uint8_t scale;                 // 1, or how many times larger than the game's the image is made (vk_texture.c
+                                   // shadow_scale_of, picture_scale_of): width and height above are the larger ones, the game's regions
                                    // are multiplied by it
     uint8_t gone;                  // the entry was dropped (vk_texture.c destroy_tex, under the texture lock): image and
                                    // record live until the submission being recorded is done, and nothing may be cached

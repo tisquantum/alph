@@ -58,6 +58,17 @@
       "defaults": { "frame_rate": "30" }
     },
     {
+      "id": "internal_resolution", "label": "Internal Resolution", "group": "Picture",
+      "help": "Higher is sharper and takes a faster graphics card. Wider pictures have more pixels than named here.",
+      "choices": [
+        { "label": "1280x720 (console)", "set": { "internal_resolution": "1" } },
+        { "label": "2560x1440", "set": { "internal_resolution": "2" } },
+        { "label": "3840x2160", "set": { "internal_resolution": "3" } },
+        { "label": "5120x2880", "set": { "internal_resolution": "4" } }
+      ],
+      "defaults": { "internal_resolution": "1" }
+    },
+    {
       "id": "aspect_ratio", "label": "Aspect Ratio", "group": "Picture",
       "help": "Auto takes the display's own. Wider pictures show more of the world.",
       "choices": [

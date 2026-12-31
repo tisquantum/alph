@@ -2,6 +2,10 @@
 
 What each release brings. The release workflow publishes the part under a version's heading as that release's notes.
 
+## v0.3.0
+
+**Internal resolution**: `internal_resolution` in `alph.ini` draws the game at 2560x1440 (`2`), 3840x2160 (`3`) or 5120x2880 (`4`) instead of the console's 1280x720. Two players online can use different ones.
+
 ## v0.2.0
 
 **Alph now runs on Linux**, as a native program: `Alph-v0.2.0-Linux-x64.AppImage`. It builds the game from your own copy as on Windows, and keeps everything in `~/.local/share/alph`.

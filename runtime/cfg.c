@@ -223,6 +223,7 @@ static const char *const known[] = {
     "INPUT",
     "INPUT_RECORD",
     "INPUT_SCRIPT",
+    "INTERNAL_RESOLUTION",
     "KSPIN_US",
     "KWORK",
     "LANG",
@@ -528,6 +529,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"DISCORD_IMAGE", "discord"},
     {"CONSOLE", "diagnostics"},
     {"SHADOW_SCALE", "display"},
+    {"INTERNAL_RESOLUTION", "display"},
     {"SHADOW_RANGE", "display"},
     {"SHADOW_CASCADE_BLEND", "display"},
     {"GRASS_RANGE", "display"},
@@ -749,6 +751,7 @@ static const CfgMeta metas[] = {
     {"DEVICE_PROFILE", "auto", "auto|desktop|deck", RESTART},
     {"SHADOW_RES", "game", "game|256|512|768|1024|1536|2048", RESTART},
     {"SHADOW_SCALE", "1", "1..4", RESTART},
+    {"INTERNAL_RESOLUTION", "1", "1..4", RESTART},   // Alph: a32/screen32.c
     {"SHADOW_RANGE", "100", "50..400", RESTART},
     {"SHADOW_CASCADE_BLEND", "0", "0|1", RESTART},
     {"GRASS_RANGE", "100", "50..400", RESTART},

@@ -443,6 +443,13 @@ static void resolve_rt_as(VkExec *ex, int peek) {
         if (!samples) samples = d->samples;
         if (d->scale > scale) scale = d->scale;
     }
+    if (scale > 1) {   // drawn for the larger ones, so the others would hold a corner of the picture
+        int plain = d->image && d->scale != scale;
+        for (int i = 0; i < 8; i++) plain |= ex->color[i].image && ex->color[i].scale != scale;
+        static int logged;
+        if (plain && !peek && logged < 8)
+            logged++, rt_log("vk_exec: pass %ux%u mixes targets made %u times larger with others", w, h, scale);
+    }
     ex->pass_noatt = w == UINT32_MAX;
     if (ex->pass_noatt) {
         vk_exec_noatt_dims(ex, &w, &h);
@@ -929,7 +936,8 @@ static int whole_target(const VkExec *ex, const VkExecTarget *t) {
     if (ex->in_pass || t->is3d || t->blocks || t->width != ex->pass_w || t->height != ex->pass_h) return 0;
     if (!ex->has_scissor) return 1;
     const p_scissor *s = &ex->scissor;
-    return s->x <= 0 && s->y <= 0 && (int64_t)s->x + s->w >= t->width && (int64_t)s->y + s->h >= t->height;
+    int64_t k = t->scale > 1 ? t->scale : 1;
+    return s->x <= 0 && s->y <= 0 && ((int64_t)s->x + s->w) * k >= t->width && ((int64_t)s->y + s->h) * k >= t->height;
 }
 
 static void clear_attachment(VkExec *ex, const VkClearAttachment *a) {

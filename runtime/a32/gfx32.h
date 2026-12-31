@@ -15,6 +15,7 @@ double frame32_rate(void);                                 // frames shown a sec
 __attribute__((noreturn, format(printf, 1, 2))) void rt32_fatal(const char *fmt, ...);
 __attribute__((format(printf, 1, 2))) void rt32_log(const char *fmt, ...);
 uint64_t rt32_counter(void);
+void gfx32_picture(int w, int h);      // the size the game draws its picture at: internal_resolution enlarges it
 const int *screen32_shown(void);      // the part of the picture last presented (x, y, w, h), NULL for all of it
 void kern32_away(void);
 void kern32_back(void);

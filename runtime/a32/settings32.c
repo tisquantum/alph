@@ -40,6 +40,8 @@ void settings32_start(void) {                              // before anything re
     fputs("# Alph settings. Remove the # in front of a line and change it; it takes effect when the file is saved.\n\n"
           "# Shape of the picture, read at the start: auto (that of the display), 16:9, 16:10, 21:9, 2.4:1 or 32:9\n"
           "#aspect_ratio = auto\n"
+          "# Resolution the game is drawn at, read at the start: 1 as on the console (1280x720), 2 for 2560x1440, 3 for\n"
+          "# 3840x2160, 4 for 5120x2880. Wider or taller pictures have more\n#internal_resolution = 1\n"
           "# 1: start in full screen, borderless. F11 switches it in the game\n#fullscreen = 0\n"
           "# Frames shown a second, read at the start: 60, 90, 120, 144 or any other up to 1000. Without it the game's own\n"
           "# 30. Online play is always at 30\n#frame_rate = 60\n"

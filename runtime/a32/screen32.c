@@ -105,6 +105,7 @@ void screen32_start(int shaped) {
     rt32_screen[14] = (uint32_t)(0x2F8 * more) << 16, rt32_screen[15] = (uint32_t)(0x240 * more) << 16;
     rt32_screen[16] = (uint32_t)ceil(0x300 * more) << 16;
     width = w, height = h;
+    if (shaped) gfx32_picture(w, h);
     if (w == 1280 && h == 720) return;
     int n = 0;
     for (const Rt32Literal *l = rt32_screen_literals; l->addr; l++, n++) memcpy((void *)(uintptr_t)l->addr, &rt32_screen[l->kind], 4);

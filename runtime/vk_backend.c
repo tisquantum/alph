@@ -462,7 +462,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
         __atomic_store_n(&fg_live, j.gen != VK_NULL_HANDLE, __ATOMIC_RELAXED);
     if (crop) {
         j.has_crop = 1;
-        for (int i = 0; i < 4; i++) j.crop[i] = crop[i];
+        for (int i = 0; i < 4; i++) j.crop[i] = crop[i] * (img->scale > 1 ? img->scale : 1);
     }
     vk_upload_flush(0);   // an upload vk_texture_get just recorded goes before the blit
     plat_mutex_lock(&pl);
