@@ -1,5 +1,6 @@
 // A line of text in a small window above the game's. Online play needs it when the game itself stands still and draws
 // nothing: before the other player is there, and while nothing is heard from them. It has a thread of its own.
+#ifdef _WIN32                                              // elsewhere notice_sdl.c
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -84,3 +85,4 @@ void notice32_fatal(const char *s) {
     Sleep(6000);
     rt32_fatal("%s", s);
 }
+#endif

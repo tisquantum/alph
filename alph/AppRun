@@ -1,0 +1,6 @@
+#!/bin/sh
+# Starts Alph from the mounted AppImage, or from the folder it was unpacked into (RecompLauncher does that).
+here=$(dirname "$(readlink -f "$0")")
+unset PYTHONHOME
+export PYTHONPATH="$here/app" PYTHONDONTWRITEBYTECODE=1
+exec "$here/app/python/bin/python3" -m alph "$@"

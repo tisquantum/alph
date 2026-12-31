@@ -102,6 +102,10 @@ These tools run on the developer's or player's machine during the build. They ar
 | Component | Source | License | Where in the release |
 |---|---|---|---|
 | CPython 3.14.9 embeddable package; includes `vcruntime140*.dll` (Microsoft, redistributable with Python), OpenSSL, libffi, SQLite, zlib | https://www.python.org/downloads/release/python-3149/ | PSF-2.0 | `app/python/` |
+| CPython 3.14.11, python-build-standalone 20261215 (Linux); includes Tcl/Tk, OpenSSL, libffi, SQLite, zlib and others | https://github.com/astral-sh/python-build-standalone | PSF-2.0; the libraries' own licences | `app/python/` |
+| SDL 3.4.20, built from its source (Linux) | https://github.com/libsdl-org/SDL/releases/tag/release-3.4.20 | zlib | `app/bin/libSDL3.so.0` |
+| AppImage type-2 runtime 20251108, unmodified, the first part of the AppImage; with libfuse and squashfuse in it | https://github.com/AppImage/type2-runtime | MIT; libfuse LGPL-2.1; squashfuse BSD-2-Clause | the AppImage |
+| stb_truetype (Dear ImGui's copy) and Roboto Medium, in the Linux program | rows above | MIT; Roboto Apache-2.0 | `app/runtime/` |
 | lz4 4.4.5, cryptography 50.0.2 (with its bundled OpenSSL), cffi 2.1.1, pycparser 3.11 | PyPI binary wheels | BSD-3-Clause; Apache-2.0 OR BSD-3-Clause; MIT; BSD-3-Clause | `app/python/Lib/site-packages/` |
 | Zig 0.17.1 (`ziglang` wheel) with LLVM, Clang and LLD, and the sources of mingw-w64, libc++, libunwind, compiler-rt and other C libraries it compiles as needed | https://ziglang.org | MIT; LLVM Apache-2.0 with LLVM exception; mingw-w64 ZPL-2.1/BSD/public domain; the C libraries' own licences are beside their sources | `app/python/Lib/site-packages/ziglang/` |
 | SDL 3.4.20, mingw development package: headers, import library, `SDL3.dll` | https://github.com/libsdl-org/SDL/releases/tag/release-3.4.20 | zlib | `app/toolchain/sdl3/` |

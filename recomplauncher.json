@@ -30,14 +30,14 @@
     }
   ],
   "prepare": {
-    "program": ["Alph.exe"],
+    "program": ["Alph.exe", "Alph-x86_64.AppImage"],
     "args": ["--prepare", "--game={input:game}", "--update={input:update}", "--keys={input:prod}", "--data={data}"],
     "label": "Building the game from your copy",
-    "done": ["{data}/alph/alph.exe", "{data}/alph/build.json"],
+    "done": ["{data}/alph/build.json"],
     "keeps_copy": true
   },
   "start": {
-    "program": ["Alph.exe"],
+    "program": ["Alph.exe", "Alph-x86_64.AppImage"],
     "args": ["--play", "--data={data}"],
     "opens": "game"
   },
@@ -140,7 +140,8 @@
     "20": "The game is not built yet. Press Set Up on its page."
   },
   "system": {
-    "windows": { "version": "10", "graphics": { "vulkan": "1.3" } },
-    "minimum": { "os": "Windows 10 (64-bit)", "cpu": "With AVX2 (Intel Core of 2013, AMD Ryzen, or later)", "gpu": "Vulkan 1.3", "storage": "25 GB" }
+    "windows": { "version": "10", "graphics": { "vulkan": "1.3" }, "minimum": { "os": "Windows 10 (64-bit)" } },
+    "linux": { "glibc": "2.35", "graphics": { "vulkan": "1.3" }, "minimum": { "os": "Linux 6.7 or later (64-bit)" } },
+    "minimum": { "cpu": "With AVX2 (Intel Core of 2013, AMD Ryzen, or later)", "gpu": "Vulkan 1.3", "storage": "25 GB" }
   }
 }

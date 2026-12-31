@@ -1,6 +1,6 @@
 """The build: from the player's copy to a game that starts. Runs without a window and asks nothing.
 
-Prints RecompLauncher's protocol, which the window of alph/launcher.c reads too:
+Prints RecompLauncher's protocol, which the windows of alph/launcher.c and window.py read too:
 
     progress <0..1> <text>      the share done; stays at one number while it only checks
     wrong-input <id> <reason>   a file of the player that cannot be used: game, update or keys
@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from . import APP, Folders
+from . import APP, EXE, LINUX, Folders
 
 PYTHON = sys.executable
 SHARES = {'dump': (.02, .30), 'code': (.30, .42), 'compile': (.42, .80), 'shaders': (.80, 1)}
@@ -60,13 +60,28 @@ def write(path, value):
     part.replace(path)
 
 
-def jobs():
-    """Compilers at a time: one for each processor, of up to 1.5 GB each."""
+def free_memory():
+    if LINUX:
+        with open('/proc/meminfo', encoding='ascii') as f:
+            return next(int(line.split()[1]) * 1024 for line in f if line.startswith('MemAvailable'))
+
     class Status(ctypes.Structure):
         _fields_ = [('size', ctypes.c_uint32), ('load', ctypes.c_uint32)] + [(n, ctypes.c_uint64) for n in 'tfpqvwx']
     s = Status(size=ctypes.sizeof(Status))
     ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s))
-    return max(1, min(os.cpu_count() or 1, int(s.f / (1.5 * GIB))))
+    return s.f
+
+
+def jobs():
+    """Compilers at a time: one for each processor, of up to 1.5 GB each."""
+    return max(1, min(os.cpu_count() or 1, int(free_memory() / (1.5 * GIB))))
+
+
+def has_avx2():
+    if LINUX:
+        with open('/proc/cpuinfo', encoding='ascii', errors='replace') as f:
+            return ' avx2 ' in f.read()
+    return ctypes.windll.kernel32.IsProcessorFeaturePresent(PF_AVX2)
 
 
 class Build:
@@ -126,9 +141,9 @@ class Build:
             raise extract_alph.WrongInput('game', 'Choose your copy of the game.')
         if shutil.disk_usage(self.f.data).free < SPACE:
             raise Failed(f'Setting the game up needs {SPACE // GIB} GB free on this drive. Free some space and try again.')
-        hactool = APP / 'bin' / 'hactool.exe'
+        hactool = APP / 'bin' / f'hactool{EXE}'
         if not hactool.is_file():
-            hactool = APP / 'toolchain' / 'hactool' / 'hactool.exe'
+            hactool = APP / 'toolchain' / 'hactool' / f'hactool{EXE}'
         extract_alph.extract(game, update, keys, self.f.dump, hactool, lambda share, text: self.step('dump', share, text))
         write(mark, {'build_id': extract_alph.KNOWN['build_id'], 'version': extract_alph.KNOWN['display_version']})
 
@@ -154,16 +169,17 @@ class Build:
         (self.f.game / 'code').mkdir(exist_ok=True)
         for p in [*code.glob('*.img'), code / 'symbols.txt']:          # what alph.exe loads at the start
             shutil.copyfile(p, self.f.game / 'code' / p.name)
-        for p in (out / 'SDL3.dll', *(self.translator() / n for n in ('totk_xlate.exe', 'totk_xlate.id'))):
-            shutil.copyfile(p, self.f.game / p.name)
-        part = self.f.game / 'alph.exe.part'
-        shutil.copyfile(out / 'alph.exe', part)
+        sdl = APP / 'bin' / 'libSDL3.so.0' if LINUX else out / 'SDL3.dll'
+        for p in (*([sdl] if sdl.is_file() else []), *(self.translator() / n for n in (f'totk_xlate{EXE}', 'totk_xlate.id'))):
+            shutil.copy(p, self.f.game / p.name)                       # with the right to run it
+        part = self.f.game / 'alph.part'
+        shutil.copy(out / f'alph{EXE}', part)
         part.replace(self.f.exe)
         shutil.rmtree(self.f.cache / 'zig', ignore_errors=True)        # the objects are kept, so its own cache is not needed
 
     @staticmethod
     def translator():
-        return APP / 'bin' if (APP / 'bin' / 'totk_xlate.exe').is_file() else APP / 'build' / 'pikmin3'
+        return APP / 'bin' if (APP / 'bin' / f'totk_xlate{EXE}').is_file() else APP / 'build' / 'pikmin3'
 
     def shaders(self):
         """Not needed to play: without it the game stops for a moment whenever it meets a new shader."""
@@ -178,7 +194,7 @@ class Build:
 
     def all(self, game, update, keys):
         self.progress(.01, 'Checking')
-        if not ctypes.windll.kernel32.IsProcessorFeaturePresent(PF_AVX2):
+        if not has_avx2():
             raise Failed('This PC cannot run the game: its processor has no AVX2 (Intel Core of 2013, AMD Ryzen, or later).')
         want = {'code': digest(CODE), 'shaders': digest(SHADERS)}
         want['program'] = digest(PROGRAM) + want['code']

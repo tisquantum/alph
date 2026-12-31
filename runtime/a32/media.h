@@ -1,4 +1,4 @@
-// The host's H.264 and AAC decoders (media_win.c). A Media is used by one thread at a time.
+// The host's H.264 and AAC decoders (media_win.c, media_ffmpeg.c). A Media is used by one thread at a time.
 #pragma once
 #include <stdint.h>
 

@@ -50,7 +50,7 @@ void nvn_procs_register(void) {
 
 uint64_t nvn_proc_address(const char *name) {
     if (!name) return 0;
-    const Proc *p = bsearch(&(Proc){name, 0}, procs, (size_t)nprocs, sizeof *procs, by_name);
+    const Proc key = {name, 0}, *p = bsearch(&key, procs, (size_t)nprocs, sizeof *procs, by_name);
     if (p) return p->addr;
     // Unknown names get NULL, as on hardware; each distinct one is logged once.
     static PlatMutex lock = PLAT_MUTEX_INIT;

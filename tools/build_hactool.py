@@ -52,12 +52,15 @@ def fetch(src):
 def zig_build(src):
     """What the Makefiles build, in one command. mbedtls's debug and test sources are not among its library's."""
     zig = [sys.executable, '-m', 'ziglang']
-    subprocess.run([*zig, 'rc', '--', str(src / 'hactool.rc'), str(src / 'hactool.res')], check=True, cwd=src)
+    system = ['-target', 'x86_64-linux-musl', '-static', '-s']       # runs on any Linux
+    if WIN:
+        subprocess.run([*zig, 'rc', '--', str(src / 'hactool.rc'), str(src / 'hactool.res')], check=True, cwd=src)
+        system = [str(src / 'hactool.res'), '-lbcrypt', '-lws2_32']
     defines = ['_BSD_SOURCE', '_POSIX_SOURCE', '_POSIX_C_SOURCE=200112L', '_DEFAULT_SOURCE', '__USE_MINGW_ANSI_STDIO=1',
                '_FILE_OFFSET_BITS=64']
     sources = sorted(src.glob('*.c')) + sorted((src / 'mbedtls' / 'library').glob('*.c'))
     subprocess.run([*zig, 'cc', '-O2', '-w', '-std=gnu11', '-fno-sanitize=all', *(f'-D{d}' for d in defines),
-                    f'-I{src / "mbedtls" / "include"}', *map(str, sources), str(src / 'hactool.res'), '-lbcrypt', '-lws2_32',
+                    f'-I{src / "mbedtls" / "include"}', *map(str, sources), *system,
                     '-o', str(src / EXE)], check=True)
 
 
@@ -67,11 +70,11 @@ def main():
     ap.add_argument('--out', type=Path, default=ROOT / 'toolchain' / 'hactool', help='where hactool(.exe) goes')
     ap.add_argument('--cc', help='Linux: the C compiler command for hactool and its bundled mbedtls, for example '
                                  '"clang --sysroot=DIR" (tools/make_release_linux.py); default cc')
-    ap.add_argument('--zig', action='store_true', help='Windows: build with the ziglang wheel instead of MSYS2')
+    ap.add_argument('--zig', action='store_true', help='build with the ziglang wheel instead of MSYS2 or the system\'s compiler')
     args = ap.parse_args()
     if WIN and not args.zig and not MSYS_BASH.is_file():
         sys.exit(f'{MSYS_BASH} not found: install MSYS2 with the UCRT64 gcc and make (docs/building.md)')
-    if not WIN and not (shutil.which('make') and (args.cc or shutil.which('cc'))):
+    if not WIN and not args.zig and not (shutil.which('make') and (args.cc or shutil.which('cc'))):
         sys.exit('make and cc not found: install a C compiler and make (docs/building.md)')
     src, out = args.src.resolve(), args.out.resolve()
 

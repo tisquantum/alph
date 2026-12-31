@@ -1,7 +1,7 @@
 name: Release
 
-# Builds the release (tools/release_alph.py: no game content is needed or present) and publishes it for a tag v<VERSION>.
-# Started by hand it only builds, and keeps the zip with the run.
+# Builds the releases (tools/release_alph.py: no game content is needed or present) and publishes them for a tag v<VERSION>.
+# Started by hand it only builds, and keeps the files with the run.
 on:
   push:
     tags: ["v*"]
@@ -12,8 +12,14 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-2025
+    strategy:
+      matrix:
+        os: [windows-2025, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,16 +30,25 @@ jobs:
           dotnet-version: "10.0.x"
       - name: The tag is the version
         if: github.ref_type == 'tag'
-        shell: bash
         run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+      - name: What SDL is built with
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config squashfs-tools libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libjack-dev libsndio-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev \
+            libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev \
+            libibus-1.0-dev libudev-dev libwayland-dev libdecor-0-dev liburing-dev
       - run: pip install -r tools/requirements-alph.txt
       - run: python tests/a32/extract.py
       - run: python tests/a32/bindings.py
       - run: python tools/release_alph.py
       - uses: actions/upload-artifact@v4
         with:
-          name: release
-          path: build/release/*.zip
+          name: release-${{ runner.os }}
+          path: |
+            build/release/*.zip
+            build/release/*.AppImage
           compression-level: 0
           if-no-files-found: error
 
@@ -47,7 +62,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: release
+          pattern: release-*
+          merge-multiple: true
           path: release
       - name: Publish
         env:
@@ -55,5 +71,5 @@ jobs:
         run: |
           awk -v v="## $GITHUB_REF_NAME" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
           test -s notes.md
-          (cd release && sha256sum *.zip) | sed 's/^/    /' | (printf '\nSHA-256:\n\n'; cat) >> notes.md
-          gh release create "$GITHUB_REF_NAME" release/*.zip --verify-tag --title "Alph $GITHUB_REF_NAME" --notes-file notes.md
+          (cd release && sha256sum *) | sed 's/^/    /' | (printf '\nSHA-256:\n\n'; cat) >> notes.md
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "Alph $GITHUB_REF_NAME" --notes-file notes.md

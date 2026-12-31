@@ -13,6 +13,8 @@ version over this one: "data" stays, and the first start builds what has changed
 
 Online co-op:  Alph.exe --host   and on the other PC   Alph.exe --join ADDRESS
 
-Needs 64-bit Windows 10 or 11, a processor with AVX2, and a graphics card with Vulkan 1.3.
+On Linux the program is the AppImage, and "data" is ~/.local/share/alph.
+
+Needs 64-bit Windows 10 or 11 or Linux 6.7, a processor with AVX2, and a graphics card with Vulkan 1.3.
 
 More: https://github.com/tisquantum/alph

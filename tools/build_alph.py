@@ -1,20 +1,25 @@
 """Compile the C that recomp/a32/gen.py generated, with the 32-bit runtime and the graphics layer it shares with the
-64-bit one, into build/pikmin3/alph.exe.
+64-bit one, into build/pikmin3/alph.exe, or alph on Linux.
 
 The Vulkan headers, the Vulkan Memory Allocator and SDL 3 are fetched into toolchain/ on first use. The program needs the
 shader translator next to it. --xlate builds it there with the .NET 10 SDK alone, as a self-contained program;
 tools/build_xlate.py makes the NativeAOT one, which starts faster but needs Visual Studio's build tools, and one found
 in build/xlate is copied.
 
+--target linux makes the Linux program on Windows too: clang from the wheel brings glibc's headers, and Vulkan and SDL are
+linked by their names alone (stub()). There libSDL3.so.0 has to be next to the program or on the system.
+
 The compiler is clang from the ziglang wheel in .venv, or --cc. An object is rebuilt when its source, a header of
 runtime/a32 or the command line changed.
 
 Usage: build_alph.py [--gen generated/pikmin3] [--out build/pikmin3] [--jobs N] [--cc CLANG] [--xlate]
+                     [--target windows|linux]
 """
 import argparse
 import hashlib
 import io
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -30,18 +35,24 @@ RUNTIME = ROOT / 'runtime' / 'a32'
 COMMON = RUNTIME.parent
 # Of the 64-bit runtime: everything NVN and Vulkan except frame generation and the probes, and what they stand on.
 SHARED = sorted(f for pattern in ('nvn_*.c', 'gfx_*.c', 'vk_*.c', 'tex_*.c') for f in COMMON.glob(pattern)
-                if not f.stem.endswith(('_probe', '_sdl')))
+                if not f.stem.endswith(('_probe', '_sdl', '_win')))
 SHARED += [COMMON / f for f in ('audio_cat.c', 'audio_effects.c', 'audio_mixer.c', 'audio_reverb.c', 'audren.c', 'cfg.c',
-                                'cursor_art.c', 'input.c', 'input_map.c', 'input_win.c', 'ipc.c', 'motion_fusion.c',
-                                'oom.c', 'platform/common.c', 'platform/win32.c', 'rdoc.c', 'sdl_init.c', 'sha256.c',
+                                'cursor_art.c', 'input.c', 'input_map.c', 'ipc.c', 'motion_fusion.c',
+                                'oom.c', 'platform/common.c', 'rdoc.c', 'sdl_init.c', 'sha256.c',
                                 'vk_vma.cpp', 'write_png.c')]
+SYSTEM = {'windows': [COMMON / f for f in ('gfx_window_win.c', 'input_win.c', 'platform/win32.c')],
+          'linux': [COMMON / f for f in ('gfx_window_sdl.c', 'input_sdl.c', 'platform/linux.c')]}
 TOOLCHAIN = ROOT / 'toolchain'
 SDL3 = ('https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-devel-3.4.20-mingw.tar.gz',
         'd2d3bf3fb97a90b22e908a306d7362631ef1bab229d988fe6669595dc29cd9ed')
+HOST = 'windows' if os.name == 'nt' else 'linux'
 VULKAN_HEADERS = ('https://github.com/KhronosGroup/Vulkan-Headers.git', 'v1.4.372')
 LIBS = ['-lbcrypt', '-ldwmapi', '-lgdi32', '-limm32', '-lole32', '-lpsapi', '-lshell32', '-luser32', '-luuid', '-lwinmm', '-lws2_32']
 CFLAGS = ['-O2', '-g0', '-std=gnu11', '-ffp-contract=off', '-fno-strict-aliasing', '-fwrapv', '-fno-sanitize=all',
           '-fno-asynchronous-unwind-tables', '-Wno-unused-label', '-Wno-unused-variable']
+
+LINUX = 'x86_64-linux-gnu.2.31'                       # the oldest glibc it runs on: Debian 11, Ubuntu 20.10, SteamOS 3
+LINUX_LIBS = ['-lm', '-lpthread', '-ldl', '-Wl,-rpath,$ORIGIN', '-Wl,-z,noexecstack']
 
 CXX = {'cc': 'c++', '-std=gnu11': '-std=c++20'}        # the C command line turned into the C++ one
 
@@ -61,7 +72,7 @@ def sdl3():
     url, digest = SDL3
     name = url.split('/')[-1]
     path = TOOLCHAIN / 'sdl3' / name.removesuffix('-mingw.tar.gz').replace('-devel', '') / 'x86_64-w64-mingw32'
-    if not (path / 'bin' / 'SDL3.dll').is_file():
+    if not (path / 'include' / 'SDL3' / 'SDL.h').is_file():
         print(f'fetching {url} into {TOOLCHAIN / "sdl3"}')
         with urllib.request.urlopen(url) as r:
             data = r.read()
@@ -101,6 +112,16 @@ def vulkan_library(cc, out):
     return lib
 
 
+def stub(cc, out, soname, headers, pattern):
+    """A library with the functions the headers declare and nothing in them, to link against the real one of that soname."""
+    names = sorted({n for h in headers for n in re.findall(pattern, h.read_text(encoding='utf-8'))})
+    source, lib = out / f'{soname}.c', out / 'link' / soname
+    lib.parent.mkdir(exist_ok=True)
+    source.write_text(''.join(f'void {n}(void) {{}}\n' for n in names))
+    subprocess.run([*cc, '-w', '-O0', '-shared', '-nostdlib', '-fno-builtin', f'-Wl,-soname,{soname}', str(source), '-o', str(lib)], check=True)
+    return lib
+
+
 def icon(cc, out):
     """The program's icon as an object of the link."""
     res = out / 'alph.res'
@@ -108,12 +129,13 @@ def icon(cc, out):
     return res
 
 
-def translator(out):
+def translator(out, target=None):
     """Ryujinx's shader translator from the sources tools/build_xlate.py prepares, without NativeAOT."""
     import build_xlate
     dotnet = shutil.which('dotnet', path=f'{TOOLCHAIN / "dotnet"}{os.pathsep}{os.environ["PATH"]}')
     if not dotnet:
         sys.exit('missing: dotnet (.NET 10 SDK), on PATH or in toolchain/dotnet')
+    linux = (target or HOST) == 'linux'
     build_xlate.BUILD = out / 'xlate'
     build_xlate.verify_vendor()
     source, work = build_xlate.prepare_sources(), build_xlate.BUILD / 'xlate'
@@ -121,13 +143,14 @@ def translator(out):
     work.mkdir(parents=True)
     for name in ('Program.cs', 'totk_xlate.csproj'):
         shutil.copy2(build_xlate.XLATE / name, work / name)
-    subprocess.run([dotnet, 'publish', str(work / 'totk_xlate.csproj'), '-c', 'Release', '-r', 'win-x64',
+    subprocess.run([dotnet, 'publish', str(work / 'totk_xlate.csproj'), '-c', 'Release', '-r', 'linux-x64' if linux else 'win-x64',
                     '--self-contained', 'true', '-p:PublishAot=false', '-p:PublishSingleFile=true',
                     '-p:PublishReadyToRun=true', '-p:InvariantGlobalization=true', f'-p:RyuSrc={source}',
                     '-o', str(build_xlate.BUILD / 'publish')],
                    env={**os.environ, 'DOTNET_ROOT': str(Path(dotnet).parent), 'DOTNET_CLI_TELEMETRY_OPTOUT': '1'}, check=True)
-    shutil.copy2(build_xlate.BUILD / 'publish' / build_xlate.EXE, out / build_xlate.EXE)
-    build_xlate.write_identity(out / build_xlate.EXE)
+    name = 'totk_xlate' + ('' if linux else '.exe')
+    shutil.copy2(build_xlate.BUILD / 'publish' / name, out / name)
+    build_xlate.write_identity(out / name)
 
 
 def copy_new(src, dst):
@@ -144,8 +167,13 @@ def main():
     ap.add_argument('--cc', help='a clang to use instead of the ziglang wheel')
     ap.add_argument('--xlate', action='store_true', help='build the shader translator too')
     ap.add_argument('--progress', action='store_true', help='print a line for each file, for a setup to show')
+    ap.add_argument('--target', choices=SYSTEM, default=HOST)
     args = ap.parse_args()
+    args.out, linux = args.out.resolve(), args.target == 'linux'
     cc = [args.cc, '-march=x86-64-v3'] if args.cc else [sys.executable, '-m', 'ziglang', 'cc', '-march=x86_64_v3']
+    if linux:
+        cc += ['-target', LINUX] if not args.cc else []
+        cc += ['-fPIC', '-D_GNU_SOURCE']                    # low addresses are the guest's, so the program goes elsewhere
     if not any(args.gen.glob('*.c')):
         sys.exit(f'no generated code in {args.gen}: run recomp/a32/gen.py first')
     args.out.mkdir(parents=True, exist_ok=True)
@@ -156,10 +184,14 @@ def main():
             '-DRT_CPU_LEVEL=3', '-DALPH', f'-I{vulkan_headers()}', f'-I{vma()}', f'-I{sdl / "include"}',
             f'-I{COMMON / "third_party"}']
     zig = [sys.executable, '-m', 'ziglang']
-    vulkan, res = vulkan_library(zig, args.out), icon(zig, args.out)
+    if linux:
+        libraries = [stub(cc, args.out, 'libvulkan.so.1', (vulkan_headers() / 'vulkan').glob('*.h'), r'VKAPI_CALL (vk\w+)\('),
+                     stub(cc, args.out, 'libSDL3.so.0', (sdl / 'include' / 'SDL3').glob('*.h'), r'SDLCALL (SDL_\w+)\('), *LINUX_LIBS]
+    else:
+        libraries = [icon(zig, args.out), vulkan_library(zig, args.out), sdl / 'lib' / 'libSDL3.dll.a', *LIBS]
     obj = args.out / 'obj'
     obj.mkdir(parents=True, exist_ok=True)
-    sources = sorted(args.gen.glob('*.c')) + sorted(RUNTIME.glob('*.c')) + SHARED
+    sources = sorted(args.gen.glob('*.c')) + sorted(RUNTIME.glob('*.c')) + SHARED + SYSTEM[args.target]
     common = hashlib.sha256('\0'.join(base).encode())
     for h in sorted(RUNTIME.glob('*.h')) + sorted((COMMON / 'platform').glob('*.h')):
         common.update(h.read_bytes())
@@ -202,19 +234,19 @@ def main():
         sys.exit(1)
     rsp = args.out / 'link.rsp'
     rsp.write_text('\n'.join(f'"{o.as_posix()}"' for o in objects))
-    exe = args.out / 'alph.exe'
-    r = subprocess.run([*(CXX.get(a, a) for a in cc), '-O2', '-g0', f'@{rsp}', str(res), str(vulkan),
-                        str(sdl / 'lib' / 'libSDL3.dll.a'), *LIBS, '-o', str(exe)], capture_output=True, text=True)
+    exe = args.out / ('alph' if linux else 'alph.exe')
+    r = subprocess.run([*(CXX.get(a, a) for a in cc), '-O2', '-g0', f'@{rsp}', *(['-pie'] if linux else []), *map(str, libraries), '-o', str(exe)], capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stderr[:4000])
-    copy_new(sdl / 'bin' / 'SDL3.dll', args.out / 'SDL3.dll')
+    if not linux:
+        copy_new(sdl / 'bin' / 'SDL3.dll', args.out / 'SDL3.dll')
     print(f'{exe}: {exe.stat().st_size / 1e6:.0f} MB')
     if args.xlate:
-        translator(args.out)
+        translator(args.out, args.target)
         return
-    for name in ('totk_xlate.exe', 'totk_xlate.id'):
+    for name in ('totk_xlate' + ('' if linux else '.exe'), 'totk_xlate.id'):
         src, dst = ROOT / 'build' / 'xlate' / name, args.out / name
-        if not src.exists():
+        if not src.exists() or args.target != HOST:
             if not dst.exists():
                 print(f'no {dst}: the game draws nothing without it (--xlate)')
         elif not dst.exists() or dst.stat().st_mtime < src.stat().st_mtime:

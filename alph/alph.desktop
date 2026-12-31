@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Alph
+Comment=Pikmin 3 Deluxe
+Exec=AppRun
+Icon=alph
+Categories=Game;
+Terminal=false
+StartupWMClass=alph

@@ -1,15 +1,16 @@
 """python -m alph --prepare [--game=FILE|DIR] [--update=FILE] [--keys=FILE] [--data=DIR]   build the game, or find it built
-python -m alph --play [--data=DIR] [options of alph.exe, such as --host or --join ADDRESS]     start it"""
+python -m alph --play [--data=DIR] [options of alph.exe, such as --host or --join ADDRESS]     start it
+python -m alph [--data=DIR] [options of alph.exe]     on Linux: the setup window if there is anything to set up, then the game"""
 import argparse
 import sys
 from pathlib import Path
 
-from . import play, prepare
+from . import LINUX, play, prepare
 
 
 def main():
     ap = argparse.ArgumentParser(prog='alph', usage=__doc__, add_help=True, allow_abbrev=False)
-    mode = ap.add_mutually_exclusive_group(required=True)
+    mode = ap.add_mutually_exclusive_group(required=not LINUX)
     mode.add_argument('--prepare', action='store_true')
     mode.add_argument('--play', action='store_true')
     ap.add_argument('--game', type=Path)
@@ -19,6 +20,9 @@ def main():
     a, rest = ap.parse_known_args()
     if a.play:
         return play.main(a.data, rest)
+    if not a.prepare:
+        from . import window
+        return window.main(a.data, rest)
     if rest:
         ap.error(f'unknown: {" ".join(rest)}')
     return prepare.main(a.data, a.game, a.update, a.keys)

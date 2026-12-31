@@ -1,5 +1,6 @@
 // H.264 and AAC through the decoders that come with Windows (Media Foundation transforms, on the processor).
 // mfplat.dll is loaded when the first movie opens, since the N editions of Windows do not have it.
+#ifdef _WIN32
 #define COBJMACROS
 #define INITGUID
 #include <windows.h>
@@ -246,3 +247,4 @@ int media_receive(Media *m, uint8_t *dst, int capacity, int64_t *time) {
     }
     return -1;
 }
+#endif

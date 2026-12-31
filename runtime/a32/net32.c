@@ -7,8 +7,17 @@
 // repeats every input the other side has not confirmed, so a lost packet costs nothing unless several in a row are lost.
 // Every packet carries a checksum of the simulation at a recent step. The other side's packets are untrusted: every
 // length and file name is checked.
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+typedef int SOCKET;
+#define INVALID_SOCKET (-1)
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,8 +84,9 @@ static int receive(void *p, size_t size, int ms, struct sockaddr_in6 *from) {
         FD_ZERO(&set);
         FD_SET(sock, &set);
         struct timeval t = {left / 1000000, left % 1000000};
-        if (select(0, &set, NULL, NULL, &t) <= 0) return 0;
-        int len = sizeof *from, n = recvfrom(sock, p, (int)size, 0, (struct sockaddr *)from, &len);
+        if (select((int)sock + 1, &set, NULL, NULL, &t) <= 0) return 0;
+        socklen_t len = sizeof *from;
+        int n = (int)recvfrom(sock, p, (int)size, 0, (struct sockaddr *)from, &len);
         const Header *h = p;
         if (n < (int)sizeof *h || h->magic != MAGIC || h->player == me || memcmp(h->room, room, sizeof room)) continue;
         if (have_peer && !same(from, &peer)) continue;
@@ -108,13 +118,18 @@ static int resolve(const char *where, uint16_t port, struct sockaddr_in6 *out) {
 }
 
 static void open_socket(uint16_t port) {
+#ifdef _WIN32
     WSADATA w;
     if (WSAStartup(MAKEWORD(2, 2), &w)) rt32_fatal("online: Windows Sockets do not start");
+#endif
     sock = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
-    DWORD off = 0, bytes;
+    int off = 0;
     setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&off, sizeof off);
+#ifdef _WIN32
     BOOL no = FALSE;                                       // a closed port at the other end must not fail our next receive
+    DWORD bytes;
     WSAIoctl(sock, _WSAIOW(IOC_VENDOR, 12), &no, sizeof no, NULL, 0, &bytes, NULL, NULL);
+#endif
     struct sockaddr_in6 any = {.sin6_family = AF_INET6, .sin6_port = htons(port), .sin6_addr = in6addr_any};
     if (sock == INVALID_SOCKET || bind(sock, (struct sockaddr *)&any, sizeof any))
         rt32_fatal("online: UDP port %u is in use", port);

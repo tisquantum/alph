@@ -2,7 +2,7 @@
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-**Alph** is *Pikmin 3 Deluxe* (Nintendo Switch, 2020) as a native Windows program: a static recompilation, not an emulator. The game's ARM code is translated to C and compiled for your PC, and its graphics run on Vulkan.
+**Alph** is *Pikmin 3 Deluxe* (Nintendo Switch, 2020) as a native program for Windows and Linux: a static recompilation, not an emulator. The game's ARM code is translated to C and compiled for your PC, and its graphics run on Vulkan.
 
 > [!IMPORTANT]
 > **No game files are included.** You need your own copy of *Pikmin 3 Deluxe*, dumped from your own console. This page does not say how to get one.
@@ -15,7 +15,9 @@
 2. Start `Alph.exe`. If SmartScreen warns about an unknown program, choose *More info*, then *Run anyway*.
 3. Choose your copy of the game. Alph builds the game, which takes several minutes once, and starts it.
 
-From then on `Alph.exe` starts the game. The game (title `0100F4C009322000`) has to have **update 1.1.3**, in one of these forms:
+**On Linux** download `Alph-v…-Linux-x64.AppImage` instead, make it executable (`chmod +x`) and start it. The Linux version is new and was hardly played yet: it was seen to start and draw correctly, on one test system. [Tell us](../../issues/new/choose) how it does on yours.
+
+From then on the same program starts the game. The game (title `0100F4C009322000`) has to have **update 1.1.3**, in one of these forms:
 
 | Your copy | What else |
 |---|---|
@@ -23,7 +25,9 @@ From then on `Alph.exe` starts the game. The game (title `0100F4C009322000`) has
 | `.nsp`, `.xci`, `.nsz` or `.xcz` | the update's file and your console's `prod.keys` |
 | a folder with `exefs` and `romfs`, the update merged in | nothing |
 
-**Your PC** needs 64-bit Windows 10 or 11, a processor with AVX2 (Intel Core of 2013, AMD Ryzen, or later), a graphics card with Vulkan 1.3 and 25 GB of free space. Windows N also needs Microsoft's Media Feature Pack for the movies. Alph was made and tested on Windows 11 with an NVIDIA card; reports from other PCs are welcome. There is no Linux version, and Proton is untried.
+**Your PC** needs 64-bit Windows 10 or 11, a processor with AVX2 (Intel Core of 2013, AMD Ryzen, or later), a graphics card with Vulkan 1.3 and 25 GB of free space. Windows N also needs Microsoft's Media Feature Pack for the movies. Alph was made and tested on Windows 11 with an NVIDIA card; reports from other PCs are welcome. 
+
+On Linux it needs kernel 6.7, glibc 2.35 (Ubuntu 22.04, Debian 12, Fedora 36, SteamOS 3 or later) and FUSE to start the AppImage; without FUSE, unpack it with `--appimage-extract` and start `squashfs-root/AppRun`. The movies use the system's FFmpeg (`libavcodec`) and are skipped without it.
 
 **[RecompLauncher](https://recomplauncher.com)** can set Alph up too: every release carries the file it reads (`recomplauncher.json`).
 
@@ -47,7 +51,7 @@ This is an early version. The title screen, menus, cutscenes, levels, split scre
 - Online play is at 30 frames a second. It was tested with two copies on one PC, not yet between two.
 - Motion sensors and the touchpad were not tried with a real controller yet.
 
-[Report a problem](../../issues/new/choose) with the log, `data\logs\alph.log`.
+[Report a problem](../../issues/new/choose) with the log, `data\logs\alph.log`. On Linux the `data` folder is `~/.local/share/alph`.
 
 ## Settings and controls
 

@@ -162,11 +162,17 @@ Checks, after every change to `recomp/a32` or `runtime/a32/cpu32.h`:
 
 Known limits of the lifted code: AES and SHA instructions trap; the exclusive monitor is a compare-and-swap (A->B->A goes unnoticed); FPSCR exception flags are not kept.
 
+## Linux
+
+The same sources build for Linux: `tools\build_alph.py --target linux --out build\linux`, on Windows too, since the wheel's clang brings glibc's headers and Vulkan and SDL are linked by name. `runtime/platform/linux.c` does what `win32.c` does (its write watch needs Linux 6.7), and window, keyboard and mouse are SDL's (`*_sdl.c`). Of the 32-bit runtime these parts have a second form: `media_ffmpeg.c` decodes movies with the system's FFmpeg, opened when the first one starts; `text32.c` writes the key names of the prompts, in Roboto; `notice_sdl.c` shows the lines of online play. `--profile` is for Windows. The program is position-independent, because the guest's memory takes the low addresses.
+
+It was tried in a virtual machine (Debian 13, Mesa's software renderer): the kernel test passes, the title and the menus look as on Windows and run at 30 frames a second where the processor can draw them that fast. A level, sound, movies, controllers, online play and real graphics cards were not tried there.
+
 ## Releases
 
-A release has no game code in it, so it cannot hold `alph.exe`: it is a kit that builds the game on the player's PC. `tools\release_alph.py` assembles it, with Python, the compiler (Zig's clang), hactool and the shader translator, and refuses to finish if a file looks like game content. `.github/workflows/release.yml` runs it for a tag `v*` that matches `VERSION`, and publishes the zip.
+A release has no game code in it, so it cannot hold `alph.exe`: it is a kit that builds the game on the player's PC. `tools\release_alph.py` assembles it, with Python, the compiler (Zig's clang), hactool and the shader translator, and refuses to finish if a file looks like game content. `.github/workflows/release.yml` runs it for a tag `v*` that matches `VERSION`, and publishes what it makes: a zip on Windows, an AppImage on Linux.
 
-`Alph.exe` (`alph/launcher.c`) asks for the player's copy when it is needed, runs the build with a progress window, and starts the game. The build (`alph/prepare.py`) goes from the copy to `data\dump` (`tools/extract_alph.py`, checked against `tools/data/alph.json`), to C, to `data\alph\alph.exe`, to prepared shaders. Each step is skipped when its result was made from the same sources, so a start finds in a moment that nothing is to be done, and an update compiles what changed.
+`Alph.exe` (`alph/launcher.c`) asks for the player's copy when it is needed, runs the build with a progress window, and starts the game; on Linux `AppRun` and `alph/window.py` do. The build (`alph/prepare.py`) goes from the copy to `data\dump` (`tools/extract_alph.py`, checked against `tools/data/alph.json`), to C, to `data\alph\alph.exe`, to prepared shaders. Each step is skipped when its result was made from the same sources, so a start finds in a moment that nothing is to be done, and an update compiles what changed.
 
 [RecompLauncher](https://recomplauncher.com) reads `recomplauncher.json` at the top of the zip and does the same through `Alph.exe --prepare` and `Alph.exe --play`, with `data` in the folder it names (`RECOMPLAUNCHER_DATA`). Its settings page edits `alph.ini`: a setting renamed there has to be renamed in that file. Alph has no updater of its own.
 

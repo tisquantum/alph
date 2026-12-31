@@ -5,7 +5,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
 
 #include "cfg.h"
 #include "gfx.h"
@@ -183,7 +182,12 @@ int menu_ui_open(const char *l) { (void)l; return 0; }
 int menu_is_open(void) { return 0; }
 void menu_toggle(void) {}
 void menu_perf_cycle(void) {}
+#ifdef _WIN32
 int menu_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *r) { (void)h, (void)m, (void)w, (void)l, (void)r; return 0; }
+#else
+void menu_sdl_event(const union SDL_Event *e) { (void)e; }
+int swkbd_sdl_event(const union SDL_Event *e) { (void)e; return 0; }
+#endif
 void prompts_hud_draw(int g, uint32_t w, uint32_t h, uint8_t *d) { (void)g, (void)w, (void)h, (void)d; }
 int prompts_hud_match(uint32_t w, uint32_t h, const uint8_t *l) { (void)w, (void)h, (void)l; return -1; }
 int prompts_live_active(void) { return 0; }
@@ -276,8 +280,8 @@ void gfx32_start(const char *gpu) {
     config.gpu = gpu;
     config.profile = "build/pikmin3";
     // Drawing that knows Tears of the Kingdom's scene stays off.
-    _putenv_s("TOTK_SCENE_UPSCALER", "off");
-    _putenv_s("TOTK_DLAA", "0");
+    plat_setenv("TOTK_SCENE_UPSCALER", "off");
+    plat_setenv("TOTK_DLAA", "0");
     cfg_ini_name = "alph.ini";
     cfg_init();
     vk_image_keep_mib = 512;

@@ -2,6 +2,14 @@
 
 What each release brings. The release workflow publishes the part under a version's heading as that release's notes.
 
+## v0.2.0
+
+**Alph now runs on Linux**, as a native program: `Alph-v0.2.0-Linux-x64.AppImage`. It builds the game from your own copy as on Windows, and keeps everything in `~/.local/share/alph`.
+
+This is its first version. It was only seen to start and draw the title and menus correctly in one virtual machine, so please [report](https://github.com/tisquantum/alph/issues/new/choose) how it does on your system, with your distribution, graphics card and the log `~/.local/share/alph/logs/alph.log`. It needs Linux 6.7, glibc 2.35, a processor with AVX2 and a graphics card with Vulkan 1.3; movies need the system's FFmpeg.
+
+Windows: nothing new. An update compiles the game again.
+
 ## v0.1.0
 
 The first release of Alph, *Pikmin 3 Deluxe* as a native Windows program.

@@ -286,7 +286,7 @@ def main():
     ap.add_argument('--update', type=Path)
     ap.add_argument('--keys', type=Path)
     ap.add_argument('--out', type=Path, required=True)
-    ap.add_argument('--hactool', type=Path, default=ROOT / 'toolchain' / 'hactool' / 'hactool.exe')
+    ap.add_argument('--hactool', type=Path, default=ROOT / 'toolchain' / 'hactool' / ('hactool.exe' if os.name == 'nt' else 'hactool'))
     a = ap.parse_args()
     last = [None]
 

@@ -4,12 +4,15 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include "gfx32.h"
 #include "layout.h"
 #include "services32.h"
 #include "net32.h"
+#include "platform/platform.h"
 #include "sha256.h"
 
 #define EXPORT_TABLE(name, ...) extern const Rt32Fn name##_fns[]; extern const uint32_t name##_fn_count;
@@ -62,13 +65,13 @@ static void finish(void) {
         fwrite((void *)(uintptr_t)rt32_modules[m].base, 1, rt32_modules[m].size, f);
         fclose(f);
     }
-    ExitProcess(3);
+    plat_exit(3);
 }
 
 void rt32_fatal(const char *fmt, ...) {
-    static LONG ending;
+    static volatile int32_t ending;
     va_list ap;
-    if (InterlockedExchange(&ending, 1)) Sleep(INFINITE);  // another thread is reporting already
+    while (plat_xchg32(&ending, 1)) plat_sleep_ms(1000);   // another thread is reporting already
     va_start(ap, fmt);
     fputs("STOP: ", stderr);
     vfprintf(stderr, fmt, ap);
@@ -195,11 +198,9 @@ void rt32_trap(Cpu32 *c, uint32_t pc, uint32_t word) {
 
 uint64_t rt32_counter(void) {
     if (kern32_lockstep && kern32_cpu()) return kern32_read_clock() * 12 / 625;
-    static LARGE_INTEGER f;
-    LARGE_INTEGER t;
-    if (!f.QuadPart) QueryPerformanceFrequency(&f);
-    QueryPerformanceCounter(&t);
-    return (uint64_t)((unsigned __int128)t.QuadPart * 19200000 / f.QuadPart);
+    static uint64_t hz;
+    if (!hz) hz = plat_counter_hz();
+    return (uint64_t)((unsigned __int128)plat_counter() * 19200000 / hz);
 }
 
 void rt32_fpscr_write(Cpu32 *c, uint32_t v) {
@@ -210,6 +211,7 @@ void rt32_fpscr_write(Cpu32 *c, uint32_t v) {
 }
 
 // ---- start
+#ifdef _WIN32
 static LONG CALLBACK on_fault(EXCEPTION_POINTERS *e) {
     DWORD code = e->ExceptionRecord->ExceptionCode;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_STACK_OVERFLOW)
@@ -219,6 +221,16 @@ static LONG CALLBACK on_fault(EXCEPTION_POINTERS *e) {
                    (unsigned long long)e->ExceptionRecord->ExceptionInformation[1]);
     rt32_fatal("host exception %#lx", code);
 }
+static void catch_faults(void) { AddVectoredExceptionHandler(1, on_fault); }
+#else
+static void on_fault(const PlatCrash *e) {
+    if (e->access >= 0)
+        rt32_fatal("access violation, %s %#llx at %s%s+%#llx", e->access == 1 ? "write to" : "read of", (unsigned long long)e->addr,
+                   e->module ? e->module : "", e->module ? "" : "alph", (unsigned long long)e->offset);
+    rt32_fatal("%s at %s%s+%#llx", e->what, e->module ? e->module : "", e->module ? "" : "alph", (unsigned long long)e->offset);
+}
+static void catch_faults(void) { plat_crash_hook(on_fault); }
+#endif
 
 static void run_inits(Cpu32 *c) {      // rtld's job: DT_INIT of every module runs its static constructors
     for (int m = 0; m < rt32_module_count; m++) {
@@ -234,9 +246,9 @@ static void run_finis(Cpu32 *c) {
     rt32_log("boot: finalizers requested");
 }
 
-static void map(uint32_t addr, uint64_t size, DWORD type) {
-    if (VirtualAlloc((void *)(uintptr_t)addr, size, type, PAGE_READWRITE) != (void *)(uintptr_t)addr)
-        rt32_fatal("cannot map %#llx bytes at guest address %#x (error %lu)", (unsigned long long)size, addr, GetLastError());
+static void map(uint32_t addr, uint64_t size) {
+    if (!plat_mem_reserve(addr, size, 0) || !plat_mem_commit(addr, size))
+        rt32_fatal("cannot map %#llx bytes at guest address %#x", (unsigned long long)size, addr);
 }
 
 static uint8_t game_id[32];             // of the modules: online both players need the same
@@ -245,7 +257,7 @@ static void load_images(const char *dir) {
         const Rt32Module *M = &rt32_modules[m];
         char path[600];
         snprintf(path, sizeof path, "%s/%s.img", dir, M->name);
-        map(M->base, M->size, MEM_RESERVE | MEM_COMMIT);
+        map(M->base, M->size);
         FILE *f = fopen(path, "rb");
         if (!f || fread((void *)(uintptr_t)M->base, 1, M->size, f) != M->size) rt32_fatal("cannot read %s", path);
         fclose(f);
@@ -309,17 +321,16 @@ static void prewarm(void *arg) {
     vk_pipeline_prewarm();
 }
 
-static DWORD WINAPI main_thread(void *arg) {
+static void main_thread(void *arg) {
     (void)arg;
     kern32_run_main(guest_main, STACK_ADDR + STACK_SIZE);
-    return 0;
 }
 
 int main(int argc, char **argv) {
     const char *dir = "generated/pikmin3", *romfs = NULL, *save = "build/pikmin3/save", *gpu = NULL, *shot = NULL, *course = NULL;
     uint64_t frames = 0, every = 0;
     int test = 0, bare = 0, shaders = 0;                     // --bare: no host services, so the run ends at the first one the guest asks for
-    DWORD limit = INFINITE;
+    uint64_t limit = 0;                                      // ms, 0 for none
     PlatThread *warm = NULL;
     Net32Options net = {0};
     char area[8] = "";
@@ -337,7 +348,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = strtoull(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--every") && i + 1 < argc) every = strtoull(argv[++i], NULL, 10);
-        else if (!strcmp(argv[i], "--input") && i + 1 < argc) _putenv_s("TOTK_INPUT_SCRIPT", argv[++i]);
+        else if (!strcmp(argv[i], "--input") && i + 1 < argc) plat_setenv("TOTK_INPUT_SCRIPT", argv[++i]);
         else if (!strcmp(argv[i], "--interval") && i + 1 < argc) nvn32_interval = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--profile") && i + 1 < argc) prof32_start(argv[++i], 15000);
         else if (!strcmp(argv[i], "--host")) net.host = 1;
@@ -346,7 +357,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--room") && i + 1 < argc) net.room = argv[++i];
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) net.port = (uint16_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
-        else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) limit = 1000 * (DWORD)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) limit = 1000 * (uint64_t)atoi(argv[++i]);
         else dir = argv[i];
     }
     if (shaders) {                              // tools/alph_shaders.py
@@ -369,11 +380,11 @@ int main(int argc, char **argv) {
     load_images(dir);
     screen32_start(0);
     if (course) snprintf(area, sizeof area, "%s", course);
-    map(TLS_ADDR, TLS_REGION_SIZE, MEM_RESERVE | MEM_COMMIT);
-    map(STACK_ADDR, STACK_SIZE, MEM_RESERVE | MEM_COMMIT);
+    map(TLS_ADDR, TLS_REGION_SIZE);
+    map(STACK_ADDR, STACK_SIZE);
     if (!plat_mem_reserve(STACK_REGION, STACK_REGION_SIZE, 0) || !plat_mem_reserve(HEAP_ADDR, HEAP_MAX, 1))
         rt32_fatal("the guest's stack or heap addresses are taken");
-    AddVectoredExceptionHandler(1, on_fault);
+    catch_faults();
     if (test) return kernel32_test();
     if (!bare) {
         services32_bind();
@@ -393,7 +404,9 @@ int main(int argc, char **argv) {
         fs32_bind(romfs, save);
     }
     if (warm) plat_thread_join(warm);
-    HANDLE t = CreateThread(NULL, 64u << 20, main_thread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-    if (WaitForSingleObject(t, limit) == WAIT_TIMEOUT) rt32_fatal("the time limit of the run is over");
+    PlatThread *t = plat_thread_new_ex(main_thread, NULL, "main guest thread", 64u << 20);
+    if (!t) rt32_fatal("cannot start the main thread");
+    if (limit && !plat_thread_join_ns(t, limit * 1000000)) rt32_fatal("the time limit of the run is over");
+    if (!limit) plat_thread_join(t);
     return 0;
 }

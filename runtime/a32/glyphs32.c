@@ -7,7 +7,11 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "text32.h"
+#endif
 
 #include "cfg.h"
 #include "input.h"
@@ -187,6 +191,7 @@ static void arrow(Canvas *c, float cx, float cy, int dx, int dy, float size) {  
     }
 }
 
+#ifdef _WIN32
 // Text from Windows, at most `room` wide.
 static void text(Canvas *c, const char *t, float cx, float cy, float height, float room) {
     HDC dc = CreateCompatibleDC(NULL);
@@ -222,6 +227,18 @@ static void text(Canvas *c, const char *t, float cx, float cy, float height, flo
     if (bm) DeleteObject(bm);
     if (dc) DeleteDC(dc);
 }
+#else
+static void text(Canvas *c, const char *t, float cx, float cy, float height, float room) {   // the same in the font of text32.c
+    float unit = c->s->scale * OVER, wide = text32_width(t, height * unit);
+    if (wide > room * unit) height *= room * unit / wide, wide = room * unit;
+    uint8_t *cover = calloc((size_t)c->w * c->h, 1);
+    if (!cover) return;
+    text32_draw(cover, c->w, c->h, t, (cx * c->s->scale + c->s->cx) * OVER - wide / 2,
+                ((cy + height * .358f) * c->s->scale + c->s->cy) * OVER, height * unit);
+    for (int i = 0; i < c->w * c->h; i++) if (cover[i] >= 128) blend(&c->px[i], INK, 1);
+    free(cover);
+}
+#endif
 
 static void mouse(Canvas *c, int key) {                    // the button of `key` lit; KEY_NONE: arrows, the mouse moved
     static const Colour LIT = {228, 0, 143, 1};

@@ -1,7 +1,8 @@
-// --profile FILE: a sampling profiler. Every millisecond it stops each thread of the program for a moment and notes
+// --profile FILE: a sampling profiler, on Windows only (perf does it on Linux). Every millisecond it stops each thread of the program for a moment and notes
 // where it is in this program: its own instruction, or for a thread inside a DLL the return address into the program its
 // stack unwinds to, and the DLL. One line per place: thread, samples, offset in the exe, the DLL or -.
 // tools/alph_profile.py turns the offsets into names.
+#ifdef _WIN32
 #include <stdio.h>
 #include <stdlib.h>
 #include <windows.h>
@@ -131,3 +132,11 @@ void prof32_write(void) {
         if (slots[i].tid) fprintf(f, "%u %u %x %s\n", slots[i].tid, slots[i].n, slots[i].at, slots[i].dll ? dlls[slots[i].dll - 1].name : "-");
     fclose(f);
 }
+#else
+#include "services32.h"
+void prof32_start(const char *file, uint64_t after_ms) {
+    (void)file, (void)after_ms;
+    rt32_log("--profile is for Windows: use perf");
+}
+void prof32_write(void) {}
+#endif
