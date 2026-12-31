@@ -1,8 +1,8 @@
-# TotK Recomp
+# Alph
 
-Static recompilation of *Tears of the Kingdom* (Switch, ARM64) into a native Windows x86-64 exe with a Vulkan renderer. Design: [docs/architecture.md](docs/architecture.md). Toolchain, build commands and tests: [docs/building.md](docs/building.md).
+Static recompilation of *Pikmin 3 Deluxe* (Switch, 32-bit ARM) into a native Windows x86-64 exe with a Vulkan renderer. How it works, build commands, checks and plan: [docs/alph.md](docs/alph.md). Its own code is in `recomp/a32`, `runtime/a32`, `alph/` (setup and start on the player's PC) and `tests/a32`.
 
-*Pikmin 3 Deluxe* (project name Alph) is built from this repository too. It is a 32-bit ARM game with its own front end, `recomp/a32`, `runtime/a32` and `tests/a32`: status, checks and plan in [docs/alph.md](docs/alph.md).
+It grew out of TotK Recomp (https://github.com/valentderah/totk-pc-recomp), whose port of *Tears of the Kingdom* (ARM64) is still here and shares most of `runtime/` with it: design in [docs/architecture.md](docs/architecture.md), toolchain and tests in [docs/building.md](docs/building.md). What only Alph needs in shared files is under `#ifdef ALPH`. The setup and the releases of the TotK port are that project's; comments that name `installer/` mean its.
 
 ## Game content boundary
 
@@ -38,7 +38,7 @@ This repository is public. Game data lives outside it and every derived file sta
 
 ## Pull requests
 
-Preparing a pull request: target `dev`; the checks by changed area, the proof and the performance runs it carries are in [CONTRIBUTING.md](CONTRIBUTING.md), "Pull requests". Reviewing one: [docs/pr-review-kit/](docs/pr-review-kit/).
+Target `main`; the rules and the checks by changed area are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Writing
 

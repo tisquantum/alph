@@ -1,6 +1,6 @@
 # Alph: Pikmin 3 Deluxe
 
-Alph is a static recompilation of *Pikmin 3 Deluxe* (title `0100F4C009322000`, update 262144) built from this repository. Like the TotK port it is a recompilation, not a source decompilation: the ARM code is translated to C by a program, on the player's machine, and no game code is in the repository.
+Alph is a static recompilation of *Pikmin 3 Deluxe* (title `0100F4C009322000`, update 1.1.3, number 262144). Like the TotK port it is a recompilation, not a source decompilation: the ARM code is translated to C by a program, on the player's machine, and no game code is in the repository.
 
 ## The game is 32-bit
 
@@ -17,7 +17,7 @@ Alph is a static recompilation of *Pikmin 3 Deluxe* (title `0100F4C009322000`, u
 
 ## What works
 
-| Step | Tool | Result |
+| Step | Where | Result |
 |---|---|---|
 | Load the 32-bit modules, find code | `recomp/a32/image.py`, `discover.py` | 122,970 functions, 1,591 switches and computed jumps, no unexplained unconditional one |
 | Lift to C | `recomp/a32/lift.py`, `gen.py` | 99.94 % of instruction sites; the rest are deliberate traps, literal data reached after calls that do not return, and AES/SHA |
@@ -63,6 +63,22 @@ The game composes 3D and layouts alike for 1280x720, so the picture itself becom
 
 The HUD stays in the middle 16:9 of a wide picture instead of moving to its edges. In split screen on one machine this puts the first player's a quarter of the way into their half; online it is placed for each player's own screen.
 
+## Frame rate
+
+Without a setting the game shows its own 30 frames a second. `frame_rate` in `alph.ini` (or `TOTK_FRAME_RATE`), read at the start, asks for another rate, 60, 90, 120, 144 or any other. Every frame is a real one: nothing is interpolated. The game still decides what happens 30 times a second, and the frames between two such steps run its own code for what is seen to move, each by its own share of a step (`runtime/a32/frame32.c`; the places in the game's code are `HOOKS` in `recomp/a32/screen.py`). At 144 a step is followed by 3 or 4 such frames.
+
+| On every frame | Once a step |
+|---|---|
+| physics; walking, steering and turning; creatures' animation; the sticks; most of the camera; effects; the throw cursor; life gauges and carry numbers in place; menus and HUD | what creatures and leaders decide; timers; buttons (one pressed between two steps counts at the next); the water, simulated on the GPU; the title screen's scene and logo; some camera moves; movies |
+
+A property changed once a step by a part `k` of what is left changes by `1 - (1 - k)^f` in a frame that is `f` of a step, and one changed by an amount changes by `f` of it. What the game's code notes for one step only (an animation that ended) is kept until the next step has looked. When a rate is added or changed, try 90 and 144 as well as 60 and 120: halves and quarters are exact and hide mistakes.
+
+Measured in area B with 100 Pikmin, about 40 of them following, on an RTX 5070 Ti at 2.4:1: 90, 120 and 144 are held without a slow frame; the title screen and the menus reach about 90, held back by one processor thread. Against 30, leaders walk and gather speed alike, throws rise as high, and the water moves as fast. Followers on the run stand wider, by about a fifth at 144, because bodies that are moved in shorter steps run into one another less. Online play is always at 30.
+
+## Moving the squad
+
+The followers can be pushed about, seen from the camera, as with the C-stick of Pikmin 1 and 2 (`swarm32.c`); *Pikmin 3* has nothing of the kind. They go up to 180 units from the leader and stay there until the leader moves. The arrow keys push them, and so does a finger drawn over the touchpad of a DualSense or DualShock 4, away from where it was put down. The right stick does while it is held in, and the mouse while G is. `squad_stick = 1` in `alph.ini` turns the right stick round: it pushes the squad, and turns the camera while held in. Any other key, button, stick or touchpad way can be bound to `bind_SQUAD_UP`, `_DOWN`, `_LEFT` and `_RIGHT`. Always off online, where these keys turn the camera.
+
 ## Controls
 
 Any gamepad SDL knows works, with rumble and, where the pad has them, motion sensors. The keyboard and mouse play as the same controller. At the first start `alph.exe` writes `alph.ini` next to itself, with every control, its default and the names of keys and buttons; a saved change takes effect within a second, in the prompts too.
@@ -70,7 +86,9 @@ Any gamepad SDL knows works, with rumble and, where the pad has them, motion sen
 | Game | Switch button | Keyboard and mouse |
 |---|---|---|
 | Move | left stick | W A S D |
-| Look around | right stick | mouse, arrow keys |
+| Look around | right stick | mouse, once the cursor is at its limit; mouse with Left Alt held |
+| Aim the throw cursor | with the leader, or motion controls | mouse |
+| Move the squad | touchpad, or right stick held in | arrow keys, mouse with G held |
 | Throw, pluck, punch, confirm | A | left button, Space, Enter |
 | Whistle, back | B | right button, Backspace |
 | Charge | X | F |
@@ -82,7 +100,13 @@ Any gamepad SDL knows works, with rumble and, where the pad has them, motion sen
 | Hints | D-pad up | H |
 | Pause, KopPad | +, - | P, Tab or M |
 
-Esc releases the mouse. The defaults are the `ALPH` table of `runtime/input_map.c`.
+Esc releases the mouse. The defaults are the `ALPH` tables of `runtime/input_map.c`.
+
+Every action takes any keys and any inputs of the gamepad: `bind_A = key:mouse_l, pad:south`. The ways of a stick are inputs too (`pad:rstick_up`), and so are those of a finger on the touchpad (`pad:touch_up`). An action that is a way of a stick follows them by degrees; a button is pressed when one is past half way. An input that a line binds leaves the action that had it by default.
+
+**The mouse as a pointer.** The mouse moves the throw cursor over the ground on every frame, in place of the console's motion controls (`frame32_aim_speed` in `frame32.c`). The cursor keeps the game's own limit, 400 units from the leader, and the camera turns when it is pushed past that. `mouse_aim = 0` gives the mouse to the camera alone, which it always has online.
+
+**Motion controls.** A gamepad with motion sensors (DualSense, DualShock 4, Switch controllers) reports them to the game as the console's controller does, and the game's own motion aiming uses them once it is turned on in the game's options. `motion = 0` hides the sensors. First player only, and off online. The cursor then moves on the game's 30 steps a second, not on every frame. Tried with a made-up signal, not yet with a real controller.
 
 The game writes its buttons as characters of two picture fonts (`picture_font`, `picture_font_S`). `glyphs32.c` finds their textures in memory and redraws the button cells when the player changes device or bindings: keys and mouse buttons, LB, RB, LT, RT, Menu and View, or PlayStation's shapes. Nothing is added to the game's files and no picture is shipped. Two things do not follow the device: the title screen's "Press L+R", which is written in letters (Z and X on the keyboard), and the drawing of a Switch controller in the Control Guide.
 
@@ -111,9 +135,14 @@ Measured on one PC with an RTX 5070 Ti, both games at twice the game's speed (`-
 
 For tests, `ALPH_SYNC=<prefix>` records every random draw and the clock of a run and `tools\alph_sync.py` compares two such records; `ALPH_SYNC_DUMP=<step>,...` adds the heap. `ALPH_NET_STRICT=1` ends both games at a difference, `ALPH_NET_DELAY=N` sets the input delay, and the relay's `--delay`, `--jitter` and `--loss` make a bad connection.
 
+## Building and running
+
+Players use a release ([below](#releases)). For work on the code:
+
 ```powershell
 python -m venv .venv
-.venv\Scripts\python -m pip install numpy==2.5.4 capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5 ziglang
+.venv\Scripts\python -m pip install numpy==2.5.4 capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5 cryptography==50.0.2 ziglang==0.17.1
+.venv\Scripts\python tools\extract_alph.py --game=<.nsp> --update=<.nsp> --keys=<prod.keys> --out=build\dump   # or --game=<.nup>, with Python 3.14
 .venv\Scripts\python recomp\a32\gen.py --exefs <dump>\exefs --out generated\pikmin3
 .venv\Scripts\python tools\build_alph.py --xlate              # --xlate once: the shader translator, needs the .NET 10 SDK
 build\pikmin3\alph.exe --romfs <dump>\romfs --seconds 20   # --trace lists the SVCs; ALPH_TRACE_FS=1 the file reads
@@ -128,9 +157,18 @@ Checks, after every change to `recomp/a32` or `runtime/a32/cpu32.h`:
 - `tests\a32\insn.py --exefs <dump>\exefs`: the game's instructions against Unicorn from random state, 0 failures. `--coverage` lists what the lifter rejects.
 - `tests\a32\boot.py`: start-up as lifted code against the original in Unicorn, same SVC count and the same memory. It runs `alph.exe --bare`, without host services, up to the first one the guest asks for. Five words differ because they come from the clock.
 
+- `tests\a32\bindings.py`: the control bindings, no game files needed.
 - `alph.exe --kernel-test`: the kernel's SVCs from eight contending guest threads, 0 failures.
 
 Known limits of the lifted code: AES and SHA instructions trap; the exclusive monitor is a compare-and-swap (A->B->A goes unnoticed); FPSCR exception flags are not kept.
+
+## Releases
+
+A release has no game code in it, so it cannot hold `alph.exe`: it is a kit that builds the game on the player's PC. `tools\release_alph.py` assembles it, with Python, the compiler (Zig's clang), hactool and the shader translator, and refuses to finish if a file looks like game content. `.github/workflows/release.yml` runs it for a tag `v*` that matches `VERSION`, and publishes the zip.
+
+`Alph.exe` (`alph/launcher.c`) asks for the player's copy when it is needed, runs the build with a progress window, and starts the game. The build (`alph/prepare.py`) goes from the copy to `data\dump` (`tools/extract_alph.py`, checked against `tools/data/alph.json`), to C, to `data\alph\alph.exe`, to prepared shaders. Each step is skipped when its result was made from the same sources, so a start finds in a moment that nothing is to be done, and an update compiles what changed.
+
+[RecompLauncher](https://recomplauncher.com) reads `recomplauncher.json` at the top of the zip and does the same through `Alph.exe --prepare` and `Alph.exe --play`, with `data` in the folder it names (`RECOMPLAUNCHER_DATA`). Its settings page edits `alph.ini`: a setting renamed there has to be renamed in that file. Alph has no updater of its own.
 
 ## Plan
 
@@ -142,8 +180,8 @@ Each stage is needed by the ones after it.
 4. **Playable start to finish at the original 30 fps.** The reference for everything below. Good enough to go on; what is left is listed under What works.
 5. **Shader pre-compilation.** Done, see Shaders.
 6. **Aspect ratios 16:10, 21:9, 2.4:1, 32:9.** Done, see Aspect ratios. Left: the HUD at the edges of the screen.
-7. **Input.** Rebindable keyboard and mouse, controllers, and glyphs for the device in use: done, see Controls. Left: aiming the throw cursor with the mouse, which now turns the camera, and a screen to rebind on instead of `alph.ini`.
-8. **Unlocked frame rate.** See below.
+7. **Input.** Rebindable keyboard and mouse, controllers, and glyphs for the device in use: done, see Controls, with the mouse as a pointer. Left: the motion cursor on every frame, and a screen to rebind on instead of `alph.ini`.
+8. **Unlocked frame rate.** Works in the levels, see Frame rate. Left: the title scene and cutscenes, the water, bosses and the areas not tried.
 9. **Online co-op.** Works on one PC, see Online co-op. Left: two PCs, and long play.
 
 ### Frame rate and online play are one design
@@ -152,7 +190,7 @@ More frames mean more steps of the game itself: each frame shown is a step that 
 
 The game was made for 30 steps a second, and every timer, animation, physics constant and per-step random draw that assumes that has to be found and scaled. There is no single time step to change: in play no global of `main` holds 1/30 or 1/60, and the whole module has 46 uses of 1/30 as a constant, each local to one function. Everything else counts frames. A scan of the code for a field that is loaded, changed and stored back finds 10,589 places that add or subtract 1 (many are reference counts), 793 that add a float and 838 that multiply one, in 5,653 functions. No rule separates a timer from a count, or a speed from a position, so the lifter cannot do this alone. It has to go system by system.
 
-A possible order, not tried yet: decisions (AI, timers, spawns, the day's clock) stay at 30 steps a second, and the systems whose result is seen as motion take real partial steps at the display's rate, one system after another: camera, captains and cursor, animation, movement and collision, effects, layouts. A system not converted yet moves at 30.
+Decisions (AI, timers, spawns, the day's clock) stay at 30 steps a second, and the systems whose result is seen as motion take real partial steps at the display's rate, one system after another: camera, captains and cursor, animation, movement and collision, effects, layouts. A system not converted yet moves at 30.
 
 Online play adds a rule: two machines stepping at different rates compute different games. In a session both use one agreed step rate, which the slower machine has to hold. Offline the rate is free.
 

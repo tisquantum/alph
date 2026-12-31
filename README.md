@@ -1,134 +1,94 @@
-# TotK Recomp
+# Alph
 
-<p>
-  <a href="../../releases/latest">Download</a> ·
-  <a href="#installing">Installation Guide</a> ·
-  <a href="https://discord.gg/nrUt2wD8Qv">Discord</a> ·
-  <a href="https://recomplauncher.com/game/totk-pc-recomp">Get in RecompLauncher</a> ·
-  <a href="https://www.donationalerts.com/r/valentderah">Support Project</a>
-</p>
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-**TotK Recomp** is a static recompilation of *The Legend of Zelda: Tears of the Kingdom* (Nintendo Switch, 2023) into a native x86-64 application for Windows and Linux ([docs/architecture.md](docs/architecture.md)).
+**Alph** is *Pikmin 3 Deluxe* (Nintendo Switch, 2020) as a native Windows program: a static recompilation, not an emulator. The game's ARM code is translated to C and compiled for your PC, and its graphics run on Vulkan.
 
 > [!IMPORTANT]
-> **No game files are included.** You need your own legally obtained copy of *Tears of the Kingdom*, dumped from your own console: the base game and the 1.1.0, 1.2.1 or 1.4.3 update. Instructions for obtaining those files will not be provided.
+> **No game files are included.** You need your own copy of *Pikmin 3 Deluxe*, dumped from your own console. This page does not say how to get one.
 >
-> The game is built from your files on your machine, so the result contains the game. It is for your own use. Do not share it.
+> Alph builds the game from your copy on your PC. The result contains the game: it is for your own use, so do not share it.
 
-## Status
+## How to play
 
-Early development. The game is playable on Windows and Linux; visual bugs and crashes are still expected.
+1. Download `Alph-v…-Windows-x64.zip` from [Releases](../../releases/latest) and unpack it into a folder.
+2. Start `Alph.exe`. If SmartScreen warns about an unknown program, choose *More info*, then *Run anyway*.
+3. Choose your copy of the game. Alph builds the game, which takes several minutes once, and starts it.
 
-Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
+From then on `Alph.exe` starts the game. The game (title `0100F4C009322000`) has to have **update 1.1.3**, in one of these forms:
 
-## Features
+| Your copy | What else |
+|---|---|
+| `.nup` with the game and the update | nothing |
+| `.nsp`, `.xci`, `.nsz` or `.xcz` | the update's file and your console's `prod.keys` |
+| a folder with `exefs` and `romfs`, the update merged in | nothing |
 
-- Native code, not emulation
-- Game updates 1.1.0, 1.2.1 and 1.4.3; 1.2.1 and 1.4.3 saves carry over between them
-- Takes NSP and XCI game files, and compressed NSZ and XCZ as they are: the setup unpacks them itself
-- 60 fps by default; up to 144 fps or the monitor's refresh rate (experimental)
-- Custom resolutions (1080p, 2k...), supersampling and AMD FSR 1 upscaling
-- NVIDIA DLSS / DLAA on RTX GPUs: the setup downloads `nvngx_dlss.dll` from NVIDIA's DLSS SDK repository
-  (github.com/NVIDIA/DLSS, NVIDIA RTX SDK license) when it finds an RTX GPU; untick it in the setup to skip it
-- AMD FSR 3.1 on any GPU, and AMD FSR 4 on Windows on the Radeon GPUs AMD's FSR SDK libraries support, in the same
-  modes as DLSS: for FSR 4 the setup downloads AMD's signed FSR SDK libraries
-  (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, AMD FSR SDK license), ticked by default with an AMD GPU
-- HDR10 output with peak, game and HUD brightness settings
-- Ultrawide monitors, 21:9 and 32:9 (2560x1080, 3440x1440, 3840x1600, 5120x2160, 3840x1080, 5120x1440, 7680x2160):
-  the camera sees the whole width, the map and the loading screen fill it without bars or stretching, and the HUD sits
-  at the screen's edges or in the middle 21:9 or 16:9 (`hud_width`)
-- Other screen shapes from 4:3 to 32:9, each with the camera and the interface in that shape: 16:10 (Steam Deck,
-  handhelds), 3:2 (Surface, Framework), 4:3 (iPads, CRT monitors) and phones (19.5:9, 20:9) for streaming; on shapes
-  narrower than 16:9 the view can keep the 16:9 width (`vert_plus`, off by default)
-- Anisotropic texture filtering up to 16x, for sharp ground into the distance
-- In-game settings menu (F1) and performance overlay (F10)
-- Play time across runs on the Game tab of the settings menu, kept in `playtime.txt` next to the saves
-- Discord Rich Presence ("Playing TotK Recomp" with the play time), off by default, own application id supported
-- Setup in 12 languages, in-game menu in 12 ([Languages](#languages))
-- Keyboard, mouse and gamepad with remapping, rumble and gyro
-- Stereo or 5.1 surround sound output
-- Xbox and PlayStation button prompts: Xbox's LB, RB, LT, RT, Menu, View and A, B, X, Y, or PlayStation's ○ × △ □, L1, R1, L2, R2, Options and Share, as labelled on the button to press, with either button layout
-- Shaders prepared at install instead of during play
-- Mods made for emulators: unpack a mod into the `mods` folder next to `totk.exe`; switch and order them in the menu. RomFS
-  mods, TKMM's merged output and ExeFS code patches (`.ips`, `.pchtxt`) work; the game rebuilds itself for code patches
-  ([docs/mods.md](docs/mods.md)). HD texture packs work: the port grows the texture heap a pack asks for by itself. Tested
-  with the HDPacks.com 4K Texture Pack v1.0 on 1.4.3 and 1.2.1; other packs come with no guarantee
-- Atmosphère cheats: put a cheat file into a mod and switch its cheats in the menu ([docs/cheats.md](docs/cheats.md))
+**Your PC** needs 64-bit Windows 10 or 11, a processor with AVX2 (Intel Core of 2013, AMD Ryzen, or later), a graphics card with Vulkan 1.3 and 25 GB of free space. Windows N also needs Microsoft's Media Feature Pack for the movies. Alph was made and tested on Windows 11 with an NVIDIA card; reports from other PCs are welcome. There is no Linux version, and Proton is untried.
 
-## Languages
+**[RecompLauncher](https://recomplauncher.com)** can set Alph up too: every release carries the file it reads (`recomplauncher.json`).
 
-The game keeps the text and voices of every language it shipped with. The port's own setup and in-game menu (F1) come
-in these; both follow the Windows display language, and you can change the menu language on the Game tab. A Traditional
-Chinese Windows gets the Simplified Chinese setup and menu.
+## What it does
 
-| Language | Setup | In-game menu |
-|---|:---:|:---:|
-| English | ✅ | ✅ |
-| Русский | ✅ | ✅ |
-| Português (Brasil) | ✅ | ✅ |
-| 简体中文 | ✅ | ✅ |
-| Deutsch | ✅ | ✅ |
-| Français | ✅ | ✅ |
-| Español | ✅ | ✅ |
-| Italiano | ✅ | ✅ |
-| Nederlands | ✅ | ✅ |
-| 日本語 | ✅ | ✅ |
-| 한국어 | ✅ | ✅ |
-| Tiếng Việt | ✅ | ✅ |
+- **Real frame rates**: 60, 90, 120, 144 or any other. Every frame is run by the game's own code; nothing is interpolated.
+- **Aspect ratios** 16:9, 16:10, 21:9, 2.4:1, 32:9 and those between, showing more of the world
+- **Keyboard and mouse**: the mouse aims the throw cursor directly
+- **Controllers** with rumble, motion sensors and the touchpad
+- **Every control can be changed**, and the game's button pictures show the keys, Xbox or PlayStation buttons in use
+- **Moving the squad** freely, as with the C-stick of Pikmin 1 and 2, which *Pikmin 3* never had
+- **Online co-op**: two PCs play the story or a bingo battle, each with a whole screen
+- **Shaders prepared ahead of play**, so new places do not stutter
 
-Spotted a clumsy phrase, or want your language added? The setup texts are in `installer/text/<language>.json`, the
-menu texts in `runtime/ui_text.c`; open an issue or a pull request ([CONTRIBUTING.md](CONTRIBUTING.md)). Fixes from
-native speakers are welcome.
+### Status
 
-## Installing
+This is an early version. The title screen, menus, cutscenes, levels, split screen, bingo battle, the end of a day and saving work. **Not played yet:** the bosses, the ending, the Side Stories, and a story from beginning to end. Known gaps:
 
-### Windows
+- Above 30 frames a second some things still move 30 times a second: the title screen's scene, cutscenes, the water, and the cursor when it is moved by motion controls.
+- Menus and the title screen reach about 90 frames a second.
+- Online play is at 30 frames a second. It was tested with two copies on one PC, not yet between two.
+- Motion sensors and the touchpad were not tried with a real controller yet.
 
-Requirements: Windows 10 or later, an x86-64 CPU with SSE4.2 (AVX2/FMA machines get a faster build), a GPU with Vulkan 1.3 (`VK_EXT_external_memory_host` recommended: without it the game copies its memory pools and runs slower), about 36 GiB free during setup (20 GiB after).
+[Report a problem](../../issues/new/choose) with the log, `data\logs\alph.log`.
 
-1. Download `TotK-Setup-<version>-windows.zip` from [Releases](../../releases/latest) and unpack it.
-2. Start `TotK-Setup.exe`. If SmartScreen warns about an unsigned app, choose *More info*, then *Run anyway*.
-3. Pick your game files, the language and an install folder, and press *Start*. The setup builds the game once. With
-   an NVIDIA RTX GPU it also downloads NVIDIA DLSS, unless you untick *Download NVIDIA DLSS*; turn DLSS on in the
-   menu (F1). With *Download AMD FSR 4* ticked (the default with an AMD GPU) it downloads AMD's FSR SDK libraries;
-   in the menu, pick *AMD FSR 4* as the *3D scene upscaler*.
-4. Play `totk.exe` from the install folder.
+## Settings and controls
 
-### Linux
+Settings are in `data\alph\alph.ini`, which explains each one. Controls change as soon as the file is saved; frame rate and aspect ratio at the next start. F11 switches full screen, Esc releases the mouse.
 
-Requirements: as on Windows, plus Linux 6.7 or later and glibc 2.34 or later (Ubuntu 22.04, Debian 12, Fedora 35, SteamOS 3).
+| | Controller | Keyboard and mouse |
+|---|---|---|
+| Move | left stick | W A S D |
+| Aim | the leader, or motion controls | mouse |
+| Camera | right stick | mouse past the cursor's reach, or with Left Alt held |
+| Move the squad | touchpad, or right stick held in | arrow keys, or mouse with G held |
+| Throw, pluck, punch | A | left button, Space |
+| Whistle | B | right button |
+| Charge | X | F |
+| Switch leader | Y | R |
+| Choose who to throw | L, R | mouse wheel |
+| Lock on | ZR | Left Shift, middle button |
+| Dodge | D-pad | Q, E |
 
-1. Download `TotK-Setup-x86_64.AppImage` from [Releases](../../releases/latest), or build it ([docs/installer.md](docs/installer.md), "Linux release").
-2. Make it executable (`chmod +x TotK-Setup-x86_64.AppImage`) and start it. On a Steam Deck, do this in Desktop Mode.
-3. Pick your game files, the language and an install folder, and press *Start*.
-4. Play `totk` from the install folder.
+The rest, and how to rebind: [docs/alph.md](docs/alph.md#controls). `squad_stick = 1` gives the right stick to the squad. Motion controls have to be turned on in the game's own options as well.
 
-The installed game checks GitHub Releases at startup. Click the notification or open **Game → Updates** to see release notes and choose Stable or Preview. Save your game before selecting **Update**. The game closes after the download and Setup starts it again after a successful update. You can also run a newer setup on the same folder. Saves and settings are kept.
+### Online co-op
 
-Settings are in the in-game menu and in `totk.ini` ([totk.ini.example](totk.ini.example) lists every key). Controls: [docs/controls.md](docs/controls.md).
+One player starts `Alph.exe --host`, the other `Alph.exe --join ADDRESS`, with the host's address. In RecompLauncher these go into the launch options. The host opens UDP port 35100 in their router; where that is not possible, `tools/alph_relay.py` passes the packets on. Then choose co-op in the game's menu. Both need the same version of Alph. [More](docs/alph.md#online-co-op)
 
-## Credits
+### Updating
 
-TotK Recomp builds on the projects below. What was taken from each, with its license, is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-- [LAS Recomp](https://github.com/peiikai/LASRecomp)
-- [MacNativeGames](https://github.com/ly05010419/MacNativeGames)
-- [d2r-mobile](https://github.com/jhaizhou-ops/d2r-mobile) and [nxnative](https://github.com/seedds/nxnative)
-- [SavageWindRecomp](https://github.com/Revivedx/SavageWindRecomp)
-- [Ryujinx](https://github.com/Ryujinx/Ryujinx)
-- [deko3d](https://github.com/devkitPro/deko3d)
-- [hactool](https://github.com/SciresM/hactool)
-- [SDL 3](https://libsdl.org), [Dear ImGui](https://github.com/ocornut/imgui), [AMD FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR), [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator), [libopus](https://opus-codec.org), [libvpx](https://chromium.googlesource.com/webm/libvpx), [Zstandard](https://github.com/facebook/zstd)
-- [Switchbrew](https://switchbrew.org) and the Switch homebrew community
-
-## License
-
-The project's own code is under the [MIT License](LICENSE); third-party code keeps its own license ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). The license grants nothing for Nintendo's game.
-
-TotK Recomp is an independent, non-commercial fan project, not affiliated with or endorsed by Nintendo. *The Legend of Zelda*, *Tears of the Kingdom* and *Nintendo Switch* are trademarks of Nintendo.
+Unpack the new version over the old one, or let RecompLauncher do it. The `data` folder with your save and settings stays, and the first start builds what has changed. Alph never looks for updates or connects anywhere by itself.
 
 ## Building from source
 
-[docs/building.md](docs/building.md) lists the toolchain and the steps. Everything the build writes stays under `build\` and `generated\`, which git ignores; run `tools/check_content.py` before a commit. Testers: [docs/tester-guide.md](docs/tester-guide.md).
+[docs/alph.md](docs/alph.md#building-and-running) has the commands, and how it all works. Everything made from the game stays in `build\` and `generated\`, which git ignores. [CONTRIBUTING.md](CONTRIBUTING.md) has the rules.
 
-Most of the code and documentation is written by AI coding agents (Claude Code) under the maintainer's direction; the maintainer plays every build and decides what is merged. [AGENTS.md](AGENTS.md) holds the rules they work under.
+## Credits
+
+Alph grew out of **[TotK Recomp](https://github.com/valentderah/totk-pc-recomp)** by Valiantsin Dzerakh and its contributors. The Vulkan renderer, the audio mixer, the input code and much more of `runtime/` are theirs, and that game's port is still in this repository, so that fixes can go both ways. Play *Tears of the Kingdom* with their releases, not these.
+
+It also builds on [LAS Recomp](https://github.com/peiikai/LASRecomp), [MacNativeGames](https://github.com/ly05010419/MacNativeGames), [nxnative](https://github.com/seedds/nxnative), [SavageWindRecomp](https://github.com/Revivedx/SavageWindRecomp), [Ryujinx](https://github.com/Ryujinx/Ryujinx), [deko3d](https://github.com/devkitPro/deko3d), [hactool](https://github.com/SciresM/hactool), [SDL](https://libsdl.org), [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator), [Zig](https://ziglang.org) and the documentation of [Switchbrew](https://switchbrew.org). [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) says what was taken from each, with its licence.
+
+Most of the code and documentation is written by AI coding agents (Claude Code) under the maintainer's direction.
+
+## Licence
+
+The project's own code is under the [MIT License](LICENSE); third-party code keeps its own. Neither grants anything for Nintendo's game. Alph is an independent, non-commercial fan project, not affiliated with or endorsed by Nintendo. *Pikmin* and *Nintendo Switch* are trademarks of Nintendo.

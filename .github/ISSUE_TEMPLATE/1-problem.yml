@@ -1,0 +1,40 @@
+name: Problem
+description: A crash, a glitch, slow play, a control that does not work, or a setup that fails.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Do not attach or link game files, keys or builds of the game. Issues that do are closed.
+  - type: input
+    id: version
+    attributes:
+      label: Version of Alph
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your PC
+      placeholder: Windows version, processor, graphics card and its driver version
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and where
+      description: What you did, where in the game, and what you expected. For a glitch, a picture or a video.
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings you changed
+      description: Frame rate, aspect ratio, controls. Does it also happen at 30 frames a second?
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Drag data\logs\alph.log here, or data\logs\build.log when the setup failed. Copy it before you start the game again.
+    validations:
+      required: true

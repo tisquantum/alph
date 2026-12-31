@@ -1,0 +1,10 @@
+name: Idea
+description: Something Alph could do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should it do, and what for?
+    validations:
+      required: true
