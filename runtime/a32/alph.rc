@@ -1,0 +1,2 @@
+/* The icon of alph.exe and of the Alph.exe that sets it up and starts it (tools/build_alph.py, tools/release_alph.py). */
+1 ICON "alph.ico"

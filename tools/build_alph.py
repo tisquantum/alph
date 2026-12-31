@@ -25,10 +25,6 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import build_xlate
-from build_game import vma_include
-from make_release import PINS
-
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'runtime' / 'a32'
 COMMON = RUNTIME.parent
@@ -40,6 +36,8 @@ SHARED += [COMMON / f for f in ('audio_cat.c', 'audio_effects.c', 'audio_mixer.c
                                 'oom.c', 'platform/common.c', 'platform/win32.c', 'rdoc.c', 'sdl_init.c', 'sha256.c',
                                 'vk_vma.cpp', 'write_png.c')]
 TOOLCHAIN = ROOT / 'toolchain'
+SDL3 = ('https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-devel-3.4.20-mingw.tar.gz',
+        'd2d3bf3fb97a90b22e908a306d7362631ef1bab229d988fe6669595dc29cd9ed')
 VULKAN_HEADERS = ('https://github.com/KhronosGroup/Vulkan-Headers.git', 'v1.4.372')
 LIBS = ['-lbcrypt', '-ldwmapi', '-lgdi32', '-limm32', '-lole32', '-lpsapi', '-lshell32', '-luser32', '-luuid', '-lwinmm', '-lws2_32']
 CFLAGS = ['-O2', '-g0', '-std=gnu11', '-ffp-contract=off', '-fno-strict-aliasing', '-fwrapv', '-fno-sanitize=all',
@@ -59,8 +57,8 @@ def vulkan_headers():
 
 
 def sdl3():
-    """The upstream SDL release for MinGW that the installer uses too: its headers, import library and DLL."""
-    url, digest = PINS['sdl3-devel']
+    """The upstream SDL release for MinGW: its headers, import library and DLL."""
+    url, digest = SDL3
     name = url.split('/')[-1]
     path = TOOLCHAIN / 'sdl3' / name.removesuffix('-mingw.tar.gz').replace('-devel', '') / 'x86_64-w64-mingw32'
     if not (path / 'bin' / 'SDL3.dll').is_file():
@@ -72,6 +70,14 @@ def sdl3():
         with tarfile.open(fileobj=io.BytesIO(data)) as t:
             t.extractall(TOOLCHAIN / 'sdl3', filter='data')
     return path
+
+
+def vma():
+    """The folder of vk_mem_alloc.h, fetched there by tools/build_game.py on first use."""
+    if not (TOOLCHAIN / 'vma' / 'vk_mem_alloc.h').is_file():
+        from build_game import vma_include
+        return vma_include()
+    return TOOLCHAIN / 'vma'
 
 
 def vulkan_library(cc, out):
@@ -95,8 +101,16 @@ def vulkan_library(cc, out):
     return lib
 
 
+def icon(cc, out):
+    """The program's icon as an object of the link."""
+    res = out / 'alph.res'
+    subprocess.run([*cc, 'rc', '--', str(RUNTIME / 'alph.rc'), str(res)], check=True)
+    return res
+
+
 def translator(out):
     """Ryujinx's shader translator from the sources tools/build_xlate.py prepares, without NativeAOT."""
+    import build_xlate
     dotnet = shutil.which('dotnet', path=f'{TOOLCHAIN / "dotnet"}{os.pathsep}{os.environ["PATH"]}')
     if not dotnet:
         sys.exit('missing: dotnet (.NET 10 SDK), on PATH or in toolchain/dotnet')
@@ -129,6 +143,7 @@ def main():
     ap.add_argument('--jobs', type=int, default=os.cpu_count())
     ap.add_argument('--cc', help='a clang to use instead of the ziglang wheel')
     ap.add_argument('--xlate', action='store_true', help='build the shader translator too')
+    ap.add_argument('--progress', action='store_true', help='print a line for each file, for a setup to show')
     args = ap.parse_args()
     cc = [args.cc, '-march=x86-64-v3'] if args.cc else [sys.executable, '-m', 'ziglang', 'cc', '-march=x86_64_v3']
     if not any(args.gen.glob('*.c')):
@@ -138,9 +153,10 @@ def main():
     subprocess.run([sys.executable, str(ROOT / 'tools' / 'gen_nvn32.py'), '--out', str(calls)], check=True)
     sdl = sdl3()
     base = [*cc, *CFLAGS, f'-I{RUNTIME}', f'-I{COMMON}', f'-I{args.gen}', f'-I{args.out}',
-            '-DRT_CPU_LEVEL=3', '-DALPH', f'-I{vulkan_headers()}', f'-I{vma_include()}', f'-I{sdl / "include"}',
+            '-DRT_CPU_LEVEL=3', '-DALPH', f'-I{vulkan_headers()}', f'-I{vma()}', f'-I{sdl / "include"}',
             f'-I{COMMON / "third_party"}']
-    vulkan = vulkan_library([sys.executable, '-m', 'ziglang'], args.out)
+    zig = [sys.executable, '-m', 'ziglang']
+    vulkan, res = vulkan_library(zig, args.out), icon(zig, args.out)
     obj = args.out / 'obj'
     obj.mkdir(parents=True, exist_ok=True)
     sources = sorted(args.gen.glob('*.c')) + sorted(RUNTIME.glob('*.c')) + SHARED
@@ -174,6 +190,8 @@ def main():
     with ThreadPoolExecutor(args.jobs) as pool:
         for src, o, code, err in pool.map(build, sources):
             objects.append(o)
+            if args.progress:
+                print(f'compiled {len(objects)} of {len(sources)}', flush=True)
             built += code != 0
             if code > 0:
                 failed += 1
@@ -185,7 +203,8 @@ def main():
     rsp = args.out / 'link.rsp'
     rsp.write_text('\n'.join(f'"{o.as_posix()}"' for o in objects))
     exe = args.out / 'alph.exe'
-    r = subprocess.run([*(CXX.get(a, a) for a in cc), '-O2', '-g0', f'@{rsp}', str(vulkan), str(sdl / 'lib' / 'libSDL3.dll.a'), *LIBS, '-o', str(exe)], capture_output=True, text=True)
+    r = subprocess.run([*(CXX.get(a, a) for a in cc), '-O2', '-g0', f'@{rsp}', str(res), str(vulkan),
+                        str(sdl / 'lib' / 'libSDL3.dll.a'), *LIBS, '-o', str(exe)], capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stderr[:4000])
     copy_new(sdl / 'bin' / 'SDL3.dll', args.out / 'SDL3.dll')
