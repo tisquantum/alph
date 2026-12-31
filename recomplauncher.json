@@ -1,210 +1,146 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
-  "name": "TotK Recomp",
-  "repo": "valentderah/totk-pc-recomp",
+  "name": "Alph",
+  "repo": "tisquantum/alph",
   "inputs": [
     {
       "id": "game",
-      "label": "Tears of the Kingdom base game (version 1.0.0), dumped from your own console: XCI or NSP (NSZ and XCZ work too)",
+      "label": "Your game (.nup, or .xci/.nsp with keys)",
+      "help": "Pikmin 3 Deluxe with update 1.1.3. A .nup holds both; so does a folder with exefs and romfs, if the update is merged into it.",
       "role": "game",
-      "formats": [{ "type": "file", "extensions": ["xci", "nsp", "xcz", "nsz"], "requires": ["keys"] }],
-      "check": { "ids": ["0100F2C0115B6000"] }
+      "formats": [
+        { "type": "file", "extensions": ["nup"] },
+        { "type": "file", "extensions": ["xci", "nsp", "xcz", "nsz"], "requires": ["update", "prod"] },
+        { "type": "folder" }
+      ],
+      "check": { "ids": ["0100F4C009322000"], "nup_build_id": "d467f5ad367bbee88c51f8c468143cf23486a44b" }
     },
     {
       "id": "update",
-      "label": "Its update 1.4.3, 1.2.1 or 1.1.0 as NSP or NSZ (1.4.3 is the one most players use)",
+      "label": "The game's update 1.1.3 (.nsp or .nsz)",
       "role": "update",
-      "formats": [{ "type": "file", "extensions": ["nsp", "nsz"], "requires": ["keys"] }],
-      "check": { "ids": ["0100F2C0115B6800"] }
+      "formats": [{ "type": "file", "extensions": ["nsp", "nsz"], "requires": ["prod"] }]
     },
     {
-      "id": "keys",
-      "label": "Your console's prod.keys",
+      "id": "prod",
+      "label": "Your Switch's prod.keys",
       "role": "key",
       "formats": [{ "type": "file", "extensions": ["keys"] }]
-    },
-    {
-      "id": "firmware",
-      "label": "Your console's firmware folder (Contents/registered), only for Chinese or Korean game text",
-      "help": "The game's Chinese and Korean text needs the Switch system fonts; the setup takes them from the firmware. Skip it for every other language.",
-      "role": "other",
-      "optional": true,
-      "formats": [{ "type": "folder", "requires": ["keys"] }]
     }
   ],
   "prepare": {
-    "program": ["TotK-Setup-x86_64.AppImage", "recomplauncher.cmd"],
-    "args": ["--launcher-prepare", "--base={input:game}", "--update={input:update}", "--keys={input:keys}",
-             "--firmware={input:firmware}"],
-    "label": "Building the game from your copy: 15 to 40 minutes the first time, a few minutes after an update",
-    "done": ["{install}/game/build-cache/rebuild.txt"],
-    "keeps_copy": true,
-    "options": [
-      {
-        "id": "dlss",
-        "label": "Download NVIDIA DLSS (for the DLSS and DLAA upscaler)",
-        "gpu": "nvidia",
-        "os": ["windows"],
-        "args": ["--dlss"],
-        "license": { "name": "NVIDIA RTX SDKs license", "url": "https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt" },
-        "default": true
-      },
-      {
-        "id": "fsr",
-        "label": "Download AMD FSR 4 (for the FSR 4 upscaler on Radeon cards that support it)",
-        "gpu": "amd",
-        "os": ["windows"],
-        "args": ["--fsr"],
-        "license": { "name": "AMD FidelityFX SDK license", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/docs/license.md" },
-        "default": true
-      }
-    ]
+    "program": ["Alph.exe"],
+    "args": ["--prepare", "--game={input:game}", "--update={input:update}", "--keys={input:prod}", "--data={data}"],
+    "label": "Building the game from your copy",
+    "done": ["{data}/alph/alph.exe", "{data}/alph/build.json"],
+    "keeps_copy": true
   },
   "start": {
-    "program": ["TotK-Setup.exe", "TotK-Setup-x86_64.AppImage"],
-    "args": ["--play"]
+    "program": ["Alph.exe"],
+    "args": ["--play", "--data={data}"],
+    "opens": "game"
   },
   "config": [
-    { "id": "main", "format": "ini", "file": [{ "path": "{install}/game/totk.ini" }] }
+    { "id": "main", "format": "ini", "file": [{ "path": "{data}/alph/alph.ini" }] }
   ],
   "settings": [
     {
-      "id": "language", "label": "Game language",
-      "help": "Chinese and Korean text needs the firmware folder in the game files.",
+      "id": "frame_rate", "label": "Frame Rate", "group": "Picture",
+      "help": "Real frames, not interpolated. The console shows 30. Online play is always at 30.",
       "choices": [
-        { "label": "English (US)", "set": { "language/lang": "en-US" } },
-        { "label": "English (UK)", "set": { "language/lang": "en-GB" } },
-        { "label": "Français", "set": { "language/lang": "fr" } },
-        { "label": "Français (Canada)", "set": { "language/lang": "fr-CA" } },
-        { "label": "Deutsch", "set": { "language/lang": "de" } },
-        { "label": "Italiano", "set": { "language/lang": "it" } },
-        { "label": "Español", "set": { "language/lang": "es" } },
-        { "label": "Español (Latinoamérica)", "set": { "language/lang": "es-419" } },
-        { "label": "Nederlands", "set": { "language/lang": "nl" } },
-        { "label": "Português", "set": { "language/lang": "pt" } },
-        { "label": "Português (Brasil)", "set": { "language/lang": "pt-BR" } },
-        { "label": "Русский", "set": { "language/lang": "ru" } },
-        { "label": "日本語", "set": { "language/lang": "ja" } },
-        { "label": "한국어", "set": { "language/lang": "ko" } },
-        { "label": "简体中文", "set": { "language/lang": "zh-Hans" } },
-        { "label": "繁體中文", "set": { "language/lang": "zh-Hant" } }
+        { "label": "30", "set": { "frame_rate": "30" } },
+        { "label": "60", "set": { "frame_rate": "60" } },
+        { "label": "90", "set": { "frame_rate": "90" } },
+        { "label": "120", "set": { "frame_rate": "120" } },
+        { "label": "144", "set": { "frame_rate": "144" } }
       ],
-      "defaults": { "language/lang": "en-US" }
+      "defaults": { "frame_rate": "30" }
     },
     {
-      "id": "fullscreen", "label": "Window",
+      "id": "aspect_ratio", "label": "Aspect Ratio", "group": "Picture",
+      "help": "Auto takes the display's own. Wider pictures show more of the world.",
+      "choices": [
+        { "label": "Auto", "set": { "aspect_ratio": "auto" } },
+        { "label": "16:9", "set": { "aspect_ratio": "16:9" } },
+        { "label": "16:10", "set": { "aspect_ratio": "16:10" } },
+        { "label": "21:9", "set": { "aspect_ratio": "21:9" } },
+        { "label": "2.4:1", "set": { "aspect_ratio": "2.4:1" } },
+        { "label": "32:9", "set": { "aspect_ratio": "32:9" } }
+      ],
+      "defaults": { "aspect_ratio": "auto" }
+    },
+    {
+      "id": "fullscreen", "label": "Window", "group": "Picture",
       "help": "Fullscreen is borderless. F11 switches it in the game.",
       "choices": [
-        { "label": "Windowed", "set": { "display/fullscreen": "0" } },
-        { "label": "Fullscreen", "set": { "display/fullscreen": "1" } }
+        { "label": "Windowed", "set": { "fullscreen": "0" } },
+        { "label": "Fullscreen", "set": { "fullscreen": "1" } }
       ],
-      "defaults": { "display/fullscreen": "0" }
+      "defaults": { "fullscreen": "0" }
     },
     {
-      "id": "fps_limit", "label": "Frame rate limit",
-      "help": "The game was made for 30. Above 60 is experimental. Match display uses the monitor's refresh rate, at most 240.",
+      "id": "prompts", "label": "Button Prompts", "group": "Controls",
+      "help": "Follow Device shows those of the controller or keyboard in use.",
       "choices": [
-        { "label": "30", "set": { "frame rate/fps_limit": "30" } },
-        { "label": "40", "set": { "frame rate/fps_limit": "40" } },
-        { "label": "60", "set": { "frame rate/fps_limit": "60" } },
-        { "label": "90", "set": { "frame rate/fps_limit": "90" } },
-        { "label": "120", "set": { "frame rate/fps_limit": "120" } },
-        { "label": "144", "set": { "frame rate/fps_limit": "144" } },
-        { "label": "Match display", "set": { "frame rate/fps_limit": "display" } }
+        { "label": "Follow Device", "set": { "prompts": "live" } },
+        { "label": "Keyboard & Mouse", "set": { "prompts": "pc" } },
+        { "label": "Xbox", "set": { "prompts": "xbox" } },
+        { "label": "PlayStation", "set": { "prompts": "playstation" } },
+        { "label": "Nintendo", "set": { "prompts": "nintendo" } }
       ],
-      "defaults": { "frame rate/fps_limit": "60" }
+      "defaults": { "prompts": "live" }
     },
     {
-      "id": "vk_present", "label": "V-Sync",
-      "help": "Fast shows the newest frame at each refresh, without tearing. On waits for the display. Off shows every frame at once and may tear.",
+      "id": "mouse_aim", "label": "Mouse", "group": "Controls",
+      "help": "What the mouse moves: the throw cursor, with the camera following at its edge, or only the camera.",
       "choices": [
-        { "label": "Fast", "set": { "display/vk_present": "mailbox" } },
-        { "label": "On", "set": { "display/vk_present": "fifo" } },
-        { "label": "Off", "set": { "display/vk_present": "immediate" } }
+        { "label": "Aims", "set": { "mouse_aim": "1" } },
+        { "label": "Turns the Camera", "set": { "mouse_aim": "0" } }
       ],
-      "defaults": { "display/vk_present": "mailbox" }
+      "defaults": { "mouse_aim": "1" }
     },
     {
-      "id": "render_scale", "label": "Render scale",
-      "help": "The 3D scene's size against the game resolution. Game's own is 5/6 of it. Above 100% is sharper and slower.",
-      "choices": [
-        { "label": "Game's own", "set": { "display/render_scale": "game" } },
-        { "label": "50%", "set": { "display/render_scale": "50" } },
-        { "label": "75%", "set": { "display/render_scale": "75" } },
-        { "label": "100%", "set": { "display/render_scale": "100" } },
-        { "label": "150%", "set": { "display/render_scale": "150" } },
-        { "label": "200%", "set": { "display/render_scale": "200" } }
-      ],
-      "defaults": { "display/render_scale": "game" }
+      "id": "mouse_sens", "label": "Mouse Speed", "group": "Controls",
+      "slider": { "key": "mouse_sens", "min": 0.1, "max": 5, "step": 0.1, "format": "%.1f" },
+      "defaults": { "mouse_sens": "1.0" }
     },
     {
-      "id": "scene_upscaler", "label": "Upscaler",
-      "help": "DLSS needs an NVIDIA RTX card, FSR 4 a Radeon card that supports it (both downloaded by the setup). FSR 3 runs on any card.",
+      "id": "squad_stick", "label": "Right Stick", "group": "Controls",
+      "help": "Moves the squad like the C-stick of Pikmin 1 and 2, or turns the camera. Held in, it does the other.",
       "choices": [
-        { "label": "Off", "set": { "display/scene_upscaler": "off" } },
-        { "label": "NVIDIA DLSS", "set": { "display/scene_upscaler": "dlss" } },
-        { "label": "AMD FSR 3", "set": { "display/scene_upscaler": "fsr3" } },
-        { "label": "AMD FSR 4", "set": { "display/scene_upscaler": "fsr4" } }
+        { "label": "Turns the Camera", "set": { "squad_stick": "0" } },
+        { "label": "Moves the Squad", "set": { "squad_stick": "1" } }
       ],
-      "defaults": { "display/scene_upscaler": "off" }
+      "defaults": { "squad_stick": "0" }
     },
     {
-      "id": "upscaler_mode", "label": "Upscaler mode",
-      "help": "Native anti-aliases at full size. The others draw the scene smaller and scale it up: faster on a weak card.",
+      "id": "motion", "label": "Motion Sensors", "group": "Controls",
+      "help": "The controller's gyro, for the game's own motion controls. Turn those on in the game's options too.",
       "choices": [
-        { "label": "Native (DLAA)", "set": { "display/dlss": "dlaa" } },
-        { "label": "Quality", "set": { "display/dlss": "quality" } },
-        { "label": "Balanced", "set": { "display/dlss": "balanced" } },
-        { "label": "Performance", "set": { "display/dlss": "performance" } },
-        { "label": "Ultra performance", "set": { "display/dlss": "ultra_performance" } }
+        { "label": "On", "set": { "motion": "1" } },
+        { "label": "Off", "set": { "motion": "0" } }
       ],
-      "defaults": { "display/dlss": "dlaa" }
-    },
-    {
-      "id": "hdr", "label": "HDR",
-      "help": "Needs HDR turned on in Windows for the monitor.",
-      "choices": [
-        { "label": "Off", "set": { "display/hdr": "0" } },
-        { "label": "On", "set": { "display/hdr": "1" } }
-      ],
-      "defaults": { "display/hdr": "0" }
-    },
-    {
-      "id": "prompts", "label": "Button prompts",
-      "choices": [
-        { "label": "Nintendo", "set": { "input/prompts": "nintendo" } },
-        { "label": "Xbox", "set": { "input/prompts": "xbox" } },
-        { "label": "PlayStation", "set": { "input/prompts": "playstation" } },
-        { "label": "Keyboard and mouse", "set": { "input/prompts": "pc" } }
-      ],
-      "defaults": { "input/prompts": "nintendo" }
-    },
-    {
-      "id": "perf_overlay", "label": "Show FPS",
-      "help": "F10 cycles it in the game.",
-      "choices": [
-        { "label": "Off", "set": { "display/perf_overlay": "off" } },
-        { "label": "FPS", "set": { "display/perf_overlay": "fps" } },
-        { "label": "Full", "set": { "display/perf_overlay": "full" } }
-      ],
-      "defaults": { "display/perf_overlay": "off" }
+      "defaults": { "motion": "1" }
     }
   ],
-  "saves": ["{install}/game/profile"],
+  "saves": ["{data}/saves", "{data}/alph/alph.ini"],
   "folders": {
-    "game": [{ "path": "{install}/game" }],
-    "saves": [{ "path": "{install}/game/profile" }],
-    "logs": [{ "path": "{install}/game/logs" }],
-    "mods": [{ "path": "{install}/game/mods" }]
+    "game": [{ "path": "{data}/dump" }],
+    "saves": [{ "path": "{data}/saves" }],
+    "settings": [{ "path": "{data}/alph" }],
+    "photos": [{ "path": "{data}/alph/photos" }],
+    "logs": [{ "path": "{data}/logs" }]
   },
   "actions": [
-    { "id": "saves", "label": "Saves", "help": "Your save slots.", "open": "saves" },
-    { "id": "logs", "label": "Logs", "help": "totk.log, which goes with a bug report.", "open": "logs" },
-    { "id": "mods", "label": "Mods", "help": "One folder per mod.", "open": "mods" }
+    { "id": "settings", "label": "Open Settings Folder", "open": "settings" },
+    { "id": "photos", "label": "Open Photos", "open": "photos" }
   ],
+  "exit_codes": {
+    "20": "The game is not built yet. Press Set Up on its page."
+  },
   "system": {
     "windows": { "version": "10", "graphics": { "vulkan": "1.3" } },
-    "linux": { "glibc": "2.34", "graphics": { "vulkan": "1.3" } }
+    "minimum": { "os": "Windows 10 (64-bit)", "cpu": "With AVX2 (Intel Core of 2013, AMD Ryzen, or later)", "gpu": "Vulkan 1.3", "storage": "25 GB" }
   }
 }
