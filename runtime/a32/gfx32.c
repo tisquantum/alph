@@ -136,10 +136,10 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     rt_fatal("the frame limit of the run is reached");
 }
 
-// ---- frame pacing: the game's own present interval, nothing on top
-int frame_step_realtime(void) { return 0; }
-uint64_t frame_step_cap_ns(void) { return 0; }
-double frame_step_limit_hz(void) { return 0; }
+// ---- frame pacing: the game's own present interval, or the rate asked for (frame32.c)
+int frame_step_realtime(void) { return frame32_rate() > 0; }
+uint64_t frame_step_cap_ns(void) { return frame32_rate() > 0 ? (uint64_t)(1e9 / frame32_rate()) : 0; }
+double frame_step_limit_hz(void) { return frame32_rate(); }
 double frame_step_now_s(void) { return 1.0 / 30; }
 void frame_step_present(uint64_t t, int interval) { (void)t, (void)interval; }
 int64_t frame_step_world_us(void) { return -1; }

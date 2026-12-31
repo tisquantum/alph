@@ -13,7 +13,14 @@ enum {
     B_A = 0, B_B, B_X, B_Y, B_STICK_L, B_STICK_R, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN,
     B_SL_LEFT = 16, B_SL_UP, B_SL_RIGHT, B_SL_DOWN, B_SR_LEFT, B_SR_UP, B_SR_RIGHT, B_SR_DOWN,
     B_SHAKE = 24,
+#ifdef ALPH
+    // Pikmin 3 Deluxe: where the squad is pushed, and two that change what the right stick and the mouse do while held.
+    // None of them is a button of the game (input_squad, input.h).
+    B_SQUAD_LEFT = 25, B_SQUAD_UP, B_SQUAD_RIGHT, B_SQUAD_DOWN, B_SQUAD, B_LOOK,
+    ACTION_COUNT = 31
+#else
     ACTION_COUNT = 25
+#endif
 };
 
 // Keys and mouse buttons. F1, F10, F11 and Esc belong to the menu and the window, F8 to the flight recorder: no ids.
@@ -45,7 +52,16 @@ enum {
     PAD_SOUTH, PAD_EAST, PAD_WEST, PAD_NORTH, PAD_LSTICK, PAD_RSTICK, PAD_L, PAD_R, PAD_START, PAD_BACK,
     PAD_DPAD_LEFT, PAD_DPAD_UP, PAD_DPAD_RIGHT, PAD_DPAD_DOWN, PAD_ZL, PAD_ZR,
     PAD_LPADDLE1, PAD_RPADDLE1, PAD_LPADDLE2, PAD_RPADDLE2, PAD_TOUCHPAD,
-    PAD_COUNT
+    PAD_COUNT,
+#ifdef ALPH
+    // The ways of a stick, and of a finger drawn over the touchpad. A stick direction bound to one follows it by degrees;
+    // a button is pressed past half way. Not in the arrays of PAD_COUNT; PAD_COUNT itself is input.c's Home button.
+    PAD_LS_LEFT = PAD_COUNT + 1, PAD_LS_UP, PAD_LS_RIGHT, PAD_LS_DOWN, PAD_RS_LEFT, PAD_RS_UP, PAD_RS_RIGHT, PAD_RS_DOWN,
+    PAD_TOUCH_LEFT, PAD_TOUCH_UP, PAD_TOUCH_RIGHT, PAD_TOUCH_DOWN,
+    PAD_ALL
+#else
+    PAD_ALL = PAD_COUNT
+#endif
 };
 
 // Gamepad layouts (TOTK_PAD_LAYOUT): which face button is Switch A. Nintendo: by position, east A, south B, west Y,
@@ -124,6 +140,14 @@ int input_prompts_pick(const char *prompts, const char *pad_layout);
 const char *input_prompts_folder(int prompts, const char *pad_layout);
 // down[pad] != 0 for the gamepad inputs held. Returns the Switch button bits (0..15) the layout's pad table presses.
 uint64_t input_map_pad_buttons(const uint8_t down[PAD_COUNT], int layout);
+#ifdef ALPH
+enum { PAD_WAYS = PAD_ALL - PAD_LS_LEFT };
+// way: how far each of PAD_LS_LEFT.. is pushed, 0..1. The buttons bound to one of them; and the two axes (x to the
+// right, y up, no longer than 1) that four actions from first on (left, up, right, down) give together.
+uint64_t input_map_pad_ways(const float way[PAD_WAYS], int layout);
+void input_map_pad_vector(const uint8_t down[PAD_COUNT], const float way[PAD_WAYS], int layout, int first, float out[2]);
+int input_map_pad_held(const uint8_t down[PAD_COUNT], const float way[PAD_WAYS], int layout, int action);
+#endif
 
 // Keyboard and mouse only. Keep the physical edge while inactive so a held key cannot rearm the toggle.
 typedef struct { int held, latched; unsigned capture; } InputZlToggle;

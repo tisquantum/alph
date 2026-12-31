@@ -22,6 +22,21 @@ static int is_player(uint32_t id) { return ld_u32(id) == 0 || (ld_u32(id) == 1 &
 
 static void style_set(Cpu32 *c) { c->r[0] = is_player(c->r[0]) ? STYLE_FULL_KEY : 0; }
 
+// Between two steps of the game its frames look at the sticks alone. A button seen there waits for the next step.
+static int32_t last_sticks[2][4];
+static uint64_t waiting[2];
+static void poll(int player, uint64_t *buttons, int32_t s[4]) {
+    if (player) input_player_2_poll(buttons, &s[0], &s[1], &s[2], &s[3]);
+    else input_poll(buttons, &s[0], &s[1], &s[2], &s[3]);
+}
+void input32_sticks(int player, int32_t was[4], int32_t now[4]) {
+    uint64_t buttons;
+    poll(player, &buttons, now);
+    waiting[player] |= buttons;
+    swarm32_input(player, &buttons, now);
+    memcpy(was, last_sticks[player], sizeof last_sticks[player]);
+}
+
 // NpadFullKeyState and the other styles' states: int64 sample, uint64 buttons, four int32 sticks, uint32 attributes.
 static void full_key_states(Cpu32 *c) {                    // (state *, int count, const NpadIdType &) -> count
     uint32_t out = c->r[0];
@@ -32,8 +47,14 @@ static void full_key_states(Cpu32 *c) {                    // (state *, int coun
         int32_t s[4];
         if (is_player_1(c->r[2])) sync32_step();
         if (sync32_input(!is_player_1(c->r[2]), &buttons, s)) {}
-        else if (is_player_1(c->r[2])) input_poll(&buttons, &s[0], &s[1], &s[2], &s[3]);
-        else input_player_2_poll(&buttons, &s[0], &s[1], &s[2], &s[3]);
+        else {
+            int player = !is_player_1(c->r[2]);
+            poll(player, &buttons, s);
+            buttons |= waiting[player];
+            waiting[player] = 0;
+            swarm32_input(player, &buttons, s);
+            memcpy(last_sticks[player], s, sizeof s);
+        }
         st_u64(out + 8, buttons);
         memcpy(PTR(out + 16), s, sizeof s);
         st_u32(out + 32, 3);                               // connected, wired

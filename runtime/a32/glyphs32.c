@@ -280,7 +280,7 @@ static int first_key(const InputMap *m, int action) {
 }
 static int first_pad(const InputMap *m, int layout, int action) {
     for (int i = 0; i < m->npads[layout]; i++)
-        if (m->pads[layout][i].action == action) return m->pads[layout][i].pad;
+        if (m->pads[layout][i].action == action && m->pads[layout][i].pad < PAD_COUNT) return m->pads[layout][i].pad;
     return PAD_NONE;
 }
 

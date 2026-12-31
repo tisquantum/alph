@@ -182,7 +182,12 @@ static const SDL_GamepadButton pad_sdl[PAD_COUNT] = {
 // The open gamepad as the gamepad thread last read it (pad_sample): inputs by position (pd[PAD_*] != 0 held),
 // [PAD_GUIDE] the Home / Guide button (no Switch button), and every axis. Under lock.
 #define PAD_GUIDE PAD_COUNT
-typedef struct { uint8_t pd[PAD_COUNT + 1]; int16_t axis[SDL_GAMEPAD_AXIS_COUNT]; } PadState;
+typedef struct {
+    uint8_t pd[PAD_COUNT + 1];
+    int16_t axis[SDL_GAMEPAD_AXIS_COUNT];
+    int finger;                      // the first on the touchpad is down, at x, y (0..1, y down)
+    float x, y;
+} PadState;
 static PadState pad_now;
 static int pad_now_on;               // a gamepad is open and connected; under lock
 // Player 2 (input_player_2), off unless the program asks for one: the second gamepad, or the only one, and player 1 then
@@ -204,6 +209,9 @@ typedef struct { uint64_t at, hold; int bit, stick, timed, player; int32_t x, y;
 static const struct { const char *name; int bit; } script_buttons[] = {
     {"A", B_A}, {"B", B_B}, {"X", B_X}, {"Y", B_Y}, {"LCLICK", B_STICK_L}, {"RCLICK", B_STICK_R}, {"L", B_L}, {"R", B_R},
     {"ZL", B_ZL}, {"ZR", B_ZR}, {"PLUS", B_PLUS}, {"MINUS", B_MINUS}, {"LEFT", B_LEFT}, {"UP", B_UP}, {"RIGHT", B_RIGHT}, {"DOWN", B_DOWN},
+#ifdef ALPH
+    {"SQUAD", B_SQUAD}, {"LOOK", B_LOOK},
+#endif
 };
 static ScriptEv *script_ev;
 static int script_n, script_state;   // 0 not loaded, 1 loaded
@@ -211,6 +219,12 @@ static int script_player_2;          // it has presses for player 2
 static int script_mixed;             // untimed events end where the world clock starts
 static const char world_marker[] = "# TOTK_INPUT_RECORD world clock started";
 static int32_t script_mouse[2];      // one-shot raw counts, consumed by the camera hook; under lock
+#ifdef ALPH   // under lock: input_squad's and input_pointer_*'s, see input.h; [player]
+static float squad_way[2][2], squad_script[2][2];
+static int squad_held[2], look_held;
+static uint64_t pointer_until;       // plat_now_ns
+static float pointer_way[2], pointer_spare;
+#endif
 static int32_t script_wheel;         // one-shot wheel notches, taken with the real ones (wheel_stick); under lock
 
 static void script_load(void) {
@@ -250,10 +264,11 @@ static void script_load(void) {
             if (sscanf(line + off, "%ld", &a) != 1) { rt_log("input: script line %d: WHEEL needs notches", ln); continue; }
             e.stick = 4, e.x = (int32_t)a, e.hold = 1;   // one turn, never held
             snprintf(e.text, sizeof e.text, "WHEEL %d", e.x);
-        } else if (!strcmp(name, "MOUSE") || !strcmp(name, "LSTICK") || !strcmp(name, "RSTICK")) {
+        } else if (!strcmp(name, "MOUSE") || !strcmp(name, "LSTICK") || !strcmp(name, "RSTICK") ||
+                   !strcmp(name, "SQUADSTICK")) {
             int n = sscanf(line + off, "%ld %ld %lf", &a, &b, &c);
             if (n < 2) { rt_log("input: script line %d: %s needs x y [hold]", ln, name); continue; }
-            e.stick = name[0] == 'M' ? 3 : name[0] == 'L' ? 1 : 2; e.x = (int32_t)a; e.y = (int32_t)b;
+            e.stick = name[0] == 'M' ? 3 : name[0] == 'L' ? 1 : name[0] == 'R' ? 2 : 7; e.x = (int32_t)a; e.y = (int32_t)b;
             if (e.stick == 3) e.hold = 1;   // a displacement, never a held speed
             if (n >= 3 && c > 0) e.hold = (uint64_t)(c * unit + 0.5);
             snprintf(e.text, sizeof e.text, "%s %d %d", name, e.x, e.y);
@@ -295,14 +310,18 @@ static void script_apply(int player, uint64_t *b, int32_t sl[2], int32_t sr[2]) 
         uint64_t now = e->timed ? (uint64_t)w : tick;
         // A one-shot (MOUSE, WHEEL) goes in at the first poll at or after its time: a poll that skips a tick (the
         // game below 60 fps) would otherwise lose it
-        if (e->stick >= 3 ? e->logged || now < e->at
+        if (e->stick >= 3 && e->stick != 7 ? e->logged || now < e->at
                           : now < e->at || (now >= e->at + e->hold && (e->logged || !e->timed))) continue;
         if (!e->logged) {
             e->logged = 1;
             if (e->timed) rt_log("input: script frame %llu at %.1f ms: %s", (unsigned long long)fr, w / 1000.0, e->text);
             else rt_log("input: script frame %llu tick %llu: %s", (unsigned long long)fr, (unsigned long long)tick, e->text);
         }
-        if (e->stick >= 5) quicksave_request(e->stick == 6);
+        if (e->stick == 7) {
+#ifdef ALPH
+            squad_script[player][0] = (float)e->x / 32767, squad_script[player][1] = (float)e->y / 32767;
+#endif
+        } else if (e->stick >= 5) quicksave_request(e->stick == 6);
         else if (e->stick == 4) script_wheel += e->x;
         else if (e->stick == 3) {
             int64_t x = (int64_t)script_mouse[0] + e->x, y = (int64_t)script_mouse[1] + e->y;
@@ -572,6 +591,13 @@ static void mouse_camera(int32_t out[2], int selector) {
             if (!ikb_captured()) dx = dy = 0;
             dx += script_mouse[0], dy += script_mouse[1];
             script_mouse[0] = script_mouse[1] = 0;
+#ifdef ALPH
+            if (now < pointer_until && !look_held && !squad_held[0]) {
+                pointer_way[0] += (float)dx * mouse_sens_get(), pointer_way[1] += (float)dy * mouse_sens_get();
+                dx = (int32_t)lrintf(pointer_spare), dy = 0;
+            }
+            pointer_spare = 0;
+#endif
             input_mouse_stick(dx, dy, dt, mouse_sens_get(), held);
             frame = fr;
             t0 = now;
@@ -584,6 +610,33 @@ static void mouse_camera(int32_t out[2], int selector) {
     out[0] = (int32_t)lround(x);
     out[1] = (int32_t)lround(y);
 }
+
+#ifdef ALPH
+void input_pointer_want(void) {
+    plat_mutex_lock(&lock);
+    pointer_until = plat_now_ns() + 100000000;
+    plat_mutex_unlock(&lock);
+}
+void input_pointer_take(float way[2]) {
+    plat_mutex_lock(&lock);
+    memcpy(way, pointer_way, sizeof pointer_way);
+    pointer_way[0] = pointer_way[1] = 0;
+    plat_mutex_unlock(&lock);
+}
+void input_pointer_back(float across) {
+    float sens = mouse_sens_get();
+    plat_mutex_lock(&lock);
+    if (sens > 0) pointer_spare += across / sens;
+    plat_mutex_unlock(&lock);
+}
+int input_squad(int player, float way[2]) {
+    plat_mutex_lock(&lock);
+    memcpy(way, squad_way[player], sizeof squad_way[player]);
+    int held = squad_held[player];
+    plat_mutex_unlock(&lock);
+    return held;
+}
+#endif
 
 static float stick_dead[2] = {-1, -1};     // input_pad_deadzone of the left and right stick; live (cfg_version)
 static unsigned stick_dead_seen;
@@ -1199,8 +1252,61 @@ static int pad_state(SDL_Gamepad *g, PadState *s) {
     s->pd[PAD_ZR] = s->axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] > TRIGGER_ON;
     for (int p = PAD_ZR + 1; p < PAD_COUNT; p++) s->pd[p] = SDL_GetGamepadButton(g, pad_sdl[p]);   // false without paddles or touchpad
     s->pd[PAD_GUIDE] = SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_GUIDE);
+#ifdef ALPH
+    bool finger = false;
+    if (SDL_GetNumGamepadTouchpads(g) > 0) SDL_GetGamepadTouchpadFinger(g, 0, 0, &finger, &s->x, &s->y, NULL);
+    s->finger = finger;
+#endif
     return 1;
 }
+
+#ifdef ALPH
+// Under lock: a player's gamepad through the bindings, whose sticks and touchpad can be bound as its buttons are. A finger
+// on the touchpad is a stick with its middle where the finger came down; drawn further than its reach it takes the middle
+// along, so that the way back is as short.
+static void pad_bound(const PadState *s, int player, int layout, uint64_t *b, int32_t sl[2], int32_t sr[2]) {
+    static struct { int down; float x, y; } from[2];
+    enum { REACH_PERCENT = 14 };                           // of the touchpad's width, which is 1.8 times its height
+    float way[PAD_WAYS], to[2] = {0, 0}, full = REACH_PERCENT / 100.f;
+    if (s->finger) {
+        if (!from[player].down) from[player].x = s->x, from[player].y = s->y;
+        to[0] = s->x - from[player].x, to[1] = (from[player].y - s->y) / 1.8f;
+        float l = sqrtf(to[0] * to[0] + to[1] * to[1]);
+        if (l > full) {
+            from[player].x += to[0] * (1 - full / l), from[player].y -= to[1] * (1 - full / l) * 1.8f;
+            to[0] *= full / l, to[1] *= full / l;
+        }
+        to[0] /= full, to[1] /= full;
+        if (l < full * .15f) to[0] = to[1] = 0;            // a finger never lies quite still
+    }
+    from[player].down = s->finger;
+    float x[3] = {(float)sl[0] / STICK_MAX, (float)sr[0] / STICK_MAX, to[0]};
+    float y[3] = {(float)sl[1] / STICK_MAX, (float)sr[1] / STICK_MAX, to[1]};
+    for (int i = 0; i < 3; i++)
+        way[4 * i] = fmaxf(-x[i], 0), way[4 * i + 1] = fmaxf(y[i], 0), way[4 * i + 2] = fmaxf(x[i], 0), way[4 * i + 3] = fmaxf(-y[i], 0);
+    *b |= input_map_pad_ways(way, layout);
+    for (int i = 0; i < 2; i++) {
+        float v[2];
+        int32_t *to_stick = i ? sr : sl;
+        input_map_pad_vector(s->pd, way, layout, i ? B_SR_LEFT : B_SL_LEFT, v);
+        to_stick[0] = (int32_t)lrintf(v[0] * STICK_MAX), to_stick[1] = (int32_t)lrintf(v[1] * STICK_MAX);
+    }
+    input_map_pad_vector(s->pd, way, layout, B_SQUAD_LEFT, squad_way[player]);
+    if (input_map_pad_held(s->pd, way, layout, B_SQUAD)) *b |= 1ull << B_SQUAD;
+    if (input_map_pad_held(s->pd, way, layout, B_LOOK)) *b |= 1ull << B_LOOK;
+}
+
+// Under lock, once all of a poll is merged: what is Alph's own leaves the buttons.
+static void squad_take(int player, uint64_t *b, int silent) {
+    for (int i = 0; i < 2; i++)
+        if (squad_script[player][i] != 0) squad_way[player][i] = squad_script[player][i];
+    squad_script[player][0] = squad_script[player][1] = 0;
+    squad_held[player] = !silent && *b >> B_SQUAD & 1;
+    if (!player) look_held = !silent && *b >> B_LOOK & 1;
+    if (silent) squad_way[player][0] = squad_way[player][1] = 0;
+    *b &= (1ull << B_SHAKE) - 1;
+}
+#endif
 
 // Under sdl_lock, on the gamepad thread: the open gamepad read into s (scanning for one when none is open, or while the
 // open one is a controller Steam hid); 0 without a connected gamepad.
@@ -1242,6 +1348,9 @@ static int pad_read(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     *b |= input_map_pad_buttons(pd, pad_layout_get());
     stick(&pad_now, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, stick_dead_get(0), sl);
     stick(&pad_now, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, stick_dead_get(1), sr);
+#ifdef ALPH
+    pad_bound(&pad_now, 0, pad_layout_get(), b, sl, sr);
+#endif
     return 1;
 }
 
@@ -1257,6 +1366,7 @@ uint32_t input_pad_combo(const char *env, const char *s) {
         if (n) {
             name[n] = 0;
             int p = !strcasecmp(name, "guide") || !strcasecmp(name, "home") ? PAD_GUIDE : input_pad_id(name);
+            if (p > PAD_GUIDE) p = PAD_NONE;               // the way of a stick is no button
             if (p == PAD_NONE) {
                 rt_log("input: %s=%s: %s is not a gamepad button (south east west north lstick rstick "
                        "l r zl zr start back guide dpad_*, paddles)", env, s, name);
@@ -1409,6 +1519,9 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
         prompts_switch_block(&psw, __atomic_load_n(&g_psw_blocked, __ATOMIC_RELAXED));
         uint64_t now_ns = plat_now_ns();
         binds_refresh();
+#ifdef ALPH
+        squad_way[0][0] = squad_way[0][1] = 0;
+#endif
         int pad_ok = state == 1 && pad_read(&b, sl, sr);
         if (pad_ok) {
             PromptsPad pp = {0};
@@ -1492,6 +1605,15 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             input_map_stick(down, 0, k);
             if (walk) k[0] = (int32_t)(k[0] * walk_scale), k[1] = (int32_t)(k[1] * walk_scale);
             pick(&sl[0], &sl[1], k[0], k[1]);
+#ifdef ALPH
+            float push[2] = {(float)(input_map_held(down, B_SQUAD_RIGHT) - input_map_held(down, B_SQUAD_LEFT)),
+                             (float)(input_map_held(down, B_SQUAD_UP) - input_map_held(down, B_SQUAD_DOWN))};
+            if (push[0] != 0 || push[1] != 0) {
+                float l = sqrtf(push[0] * push[0] + push[1] * push[1]);
+                squad_way[0][0] = push[0] / l, squad_way[0][1] = push[1] / l;
+            }
+            b |= (uint64_t)input_map_held(down, B_SQUAD) << B_SQUAD | (uint64_t)input_map_held(down, B_LOOK) << B_LOOK;
+#endif
             input_map_stick(down, 1, k);
             if (walk) k[0] = (int32_t)(k[0] * walk_scale), k[1] = (int32_t)(k[1] * walk_scale);
             pick(&sr[0], &sr[1], k[0], k[1]);
@@ -1550,6 +1672,9 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     int toggle = input_menu_gate(&combo_held, menu_is_open(), &b, st);
     if (toggle || g_menu || g_block) overlay = 0;
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
+#ifdef ALPH
+    squad_take(0, &b, menu_is_open() || g_menu || g_block);
+#endif
     freecam_gate(&b, sl, sr, down);   // free camera takes the pad while moving; the key reads this poll's sample (freecam.c)
     plat_mutex_unlock(&lock);
     if (toggle) menu_toggle();
@@ -1817,8 +1942,14 @@ int input_player_2_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
         b = input_map_pad_buttons(pad2_now.pd, pad2_layout);
         stick(&pad2_now, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, stick_dead_get(0), sl);
         stick(&pad2_now, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, stick_dead_get(1), sr);
+#ifdef ALPH
+        pad_bound(&pad2_now, 1, pad2_layout, &b, sl, sr);
+#endif
     }
     if (script_player_2) script_apply(1, &b, sl, sr);
+#ifdef ALPH
+    squad_take(1, &b, g_block == 1 || g_menu == 1);
+#endif
     plat_mutex_unlock(&lock);
     if (g_block == 1 || g_menu == 1) b = 0, sl[0] = sl[1] = sr[0] = sr[1] = 0;
     stick_bits(&b, sl[0], sl[1], 16);

@@ -143,7 +143,8 @@ class Module:
         try:
             s = screen.lift(a, w) if self.screen and a in screen.CODE else lift(w, base + a)
             if self.screen and a in screen.HOOKS:
-                s = f'{screen.HOOKS[a][0]}(c); {s}'
+                call = f'{screen.HOOKS[a][0]}(c)'
+                s = f'if (UNLIKELY({call})) return; {s}' if screen.HOOKS[a][2:] else f'{call}; {s}'
         except Unsupported as e:
             stats[f'{e}{"" if always else " (conditional)"}'] += 1
             return wrap(f'rt32_trap(c, {hx(base + a)}, {hx(w)});' + (' return;' if kind == 'undef' else '')), \

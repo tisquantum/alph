@@ -18,7 +18,10 @@ static const struct { uint8_t action; const char *what; } controls[] = {
     {B_LEFT, "dodge left"}, {B_RIGHT, "dodge right"}, {B_UP, "hints"}, {B_DOWN, "D-pad down"},
     {B_PLUS, "pause menu"}, {B_MINUS, "KopPad"}, {B_STICK_L, "left stick click"}, {B_STICK_R, "right stick click"},
     {B_SL_UP, "walk"}, {B_SL_LEFT, NULL}, {B_SL_DOWN, NULL}, {B_SL_RIGHT, NULL},
-    {B_SR_UP, "look around (the mouse does too)"}, {B_SR_LEFT, NULL}, {B_SR_DOWN, NULL}, {B_SR_RIGHT, NULL}};
+    {B_SR_UP, "look around (the mouse does too, see mouse_aim)"}, {B_SR_LEFT, NULL}, {B_SR_DOWN, NULL}, {B_SR_RIGHT, NULL},
+    {B_SQUAD_UP, "move the squad"}, {B_SQUAD_LEFT, NULL}, {B_SQUAD_DOWN, NULL}, {B_SQUAD_RIGHT, NULL},
+    {B_SQUAD, "while held, the right stick and the mouse move the squad (see squad_stick)"},
+    {B_LOOK, "while held, the mouse turns the camera"}};
 
 static int ini(char *path, size_t n) {
     if (!plat_exe_path(path, n)) return 0;
@@ -37,24 +40,34 @@ void settings32_start(void) {                              // before anything re
     fputs("# Alph settings. Remove the # in front of a line and change it; it takes effect when the file is saved.\n\n"
           "# Shape of the picture, read at the start: auto (that of the display), 16:9, 16:10, 21:9, 2.4:1 or 32:9\n"
           "#aspect_ratio = auto\n"
+          "# 1: start in full screen, borderless. F11 switches it in the game\n#fullscreen = 0\n"
+          "# Frames shown a second, read at the start: 60, 90, 120, 144 or any other up to 1000. Without it the game's own\n"
+          "# 30. Online play is always at 30\n#frame_rate = 60\n"
+          "# 1: the right stick moves the squad, as in Pikmin 1 and 2, and turns the camera while bind_SQUAD is held. 0: the\n"
+          "# other way round. Not in online play, as everything that moves the squad\n#squad_stick = 0\n"
+          "# 1: the mouse moves the cursor, and the camera once the cursor can go no further. 0, and always in online play:\n"
+          "# the mouse turns the camera\n#mouse_aim = 1\n"
+          "# Motion sensors of the gamepad, for the game's own motion controls: 1 or 0\n#motion = 1\n"
           "# Buttons shown: live (those of the device in use), pc, xbox, playstation or nintendo\n#prompts = live\n"
           "# Which gamepad button is A: auto (the one labelled A), xbox (the bottom one) or nintendo (the right one)\n"
           "#pad_layout = auto\n"
-          "# Mouse camera speed, 0 (off) to 10\n#mouse_sens = 1\n"
+          "# Mouse speed, 0 (off) to 10\n#mouse_sens = 1\n"
           "# Stick dead zone in percent, 0 to 50\n#stick_deadzone = 8\n\n"
           "# Controls: key:<name> and pad:<name>, separated by commas. pad:default keeps the gamepad's own button. The\n"
           "# game's prompts show the first key. Keys: a-z 0-9 space tab enter backspace lshift rshift lctrl rctrl lalt\n"
           "# capslock insert delete home end pageup pagedown up down left right f2-f7 f9 f12 num0-num9 num_add num_sub\n"
           "# num_mul num_div num_decimal minus equals lbracket rbracket semicolon apostrophe comma period slash\n"
           "# backslash grave mouse_l mouse_r mouse_m mouse_x1 mouse_x2. Pads: south east west north l r zl zr start back\n"
-          "# lstick rstick dpad_left dpad_up dpad_right dpad_down lpaddle1 rpaddle1 lpaddle2 rpaddle2 touchpad\n", f);
+          "# lstick rstick dpad_left dpad_up dpad_right dpad_down lpaddle1 rpaddle1 lpaddle2 rpaddle2 touchpad, and the\n"
+          "# ways of a stick or of a finger on the touchpad: lstick_left lstick_up lstick_right lstick_down, the same with\n"
+          "# rstick_ and touch_. An input bound here leaves whatever had it by default\n", f);
     for (size_t i = 0; i < sizeof controls / sizeof *controls; i++) {
         int a = controls[i].action, n = 0;
         if (controls[i].what) fprintf(f, "\n# %s\n", controls[i].what);
         fprintf(f, "#bind_%s = ", input_action_name(a));
         for (int k = 0; k < input_map.nkeys; k++)
             if (input_map.keys[k].action == a) fprintf(f, "%skey:%s", n++ ? ", " : "", input_key_name(input_map.keys[k].key));
-        fputs(a < B_SL_LEFT ? ", pad:default\n" : "\n", f);
+        fprintf(f, "%spad:default\n", n ? ", " : "");
     }
     fclose(f);
     rt32_log("settings: wrote %s", path);
@@ -85,7 +98,7 @@ static void reload(const char *path) {                     // the settings that 
         for (int a = 0; a < ACTION_COUNT; a++)
             if (!strncmp(key, "BIND_", 5) && !strcmp(key + 5, input_action_name(a))) bind = 1, bound |= 1u << a;
         const CfgMeta *m = bind ? NULL : cfg_meta(key);
-        if (!bind && strcmp(key, "PROMPTS") && (!m || !m->live)) continue;
+        if (!bind && strcmp(key, "PROMPTS") && strcmp(key, "SQUAD_STICK") && strcmp(key, "MOUSE_AIM") && (!m || !m->live)) continue;
         snprintf(name, sizeof name, "TOTK_%s", key);
         const char *had = cfg_get(name), *value = trimmed(eq + 1);
         if (!had || strcmp(had, value)) cfg_set(name, value);

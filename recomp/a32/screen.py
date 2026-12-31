@@ -13,6 +13,46 @@ VALUES = (1280.0, 720.0, 640.0, 360.0, -1280.0, -720.0, -640.0, -360.0, 16 / 9, 
 
 # Functions of screen32.c and sync32.c called before the instruction at an address, with that instruction's word for check().
 HOOKS = {
+    0xaea0: ('frame32_calc', 0xe2800028, 'may return'),  # the game's step: every task's calc
+    0xd63c4c: ('frame32_cameras', 0xe92d4ff0),   # the cameras' step
+    0x9e6a68: ('frame32_filter', 0xe92d4830, 'may return'),     # a camera value follows its target: r0 is the filter
+    0x9e68ec: ('frame32_turn', 0xe92d4830, 'may return'),       # a camera direction does
+    0x9e5cdc: ('frame32_chase', 0xed902a0d, 'may return'),      # one that gathers speed
+    0x9e5940: ('frame32_timer', 0xe5d01010),     # a timer in seconds: s0 is its speed
+    0x99ff48: ('frame32_creatures', 0xe92d4bf0), # the creatures' step: r0 is their manager
+    0x9660ac: ('frame32_skip', 0xe92d4010, 'may return'),       # parts of it for whole steps only: 9a01d8's first phase,
+    0x9a0af0: ('frame32_skip', 0xe92d4010, 'may return'),       # its last,
+    0xcab504: ('frame32_aim', 0xe92d4ff0),                       # the throw cursor: its way from the captain,
+    0xcb3b80: ('frame32_aim_speed', 0xed940a01),                 # how fast the stick moves it,
+    0xcb3d6c: ('frame32_aim_kept', 0xe28dd018),                  # that it is within reach of the captain now,
+    0xca9008: ('frame32_aim_seen', 0xe92d4ff0),                  # whether something stands before it,
+    0xca5ae4: ('frame32_aim_screen', 0xe92d48f0),                # where that is on the screen,
+    0xca47d0: ('frame32_cursor', 0xe92d4bf0),                    # and what of the world is there
+    0x966238: ('frame32_marks', 0xe92d48f0, 'may return'),      # a creature tells its life gauge and carry number where it is
+    0x96698c: ('frame32_pose', 0xe5d403c8, 'may return'),       # a creature is animated: r4; what follows is its own code
+    0x966da4: ('frame32_placed', 0xe5940374, 'may return'),     # a creature's model has its matrix
+    0x966888: ('frame32_moves', 0xe5901000),     # a creature's animations go on
+    0x966894: ('frame32_moved', 0xe1a00004),     # and have
+    0xde44f4: ('frame32_animation', 0xe92d4010, 'may return'),  # an animation goes on by a step: r0
+    0xc8b8a8: ('frame32_slew', 0xee322a03),      # a blend weight may change by s6 in a step
+    0xc4e3b8: ('frame32_walk', 0xe92d4ff0),      # a captain is steered by the stick: (state, captain, char *)
+    0x9b9664: ('frame32_state_ends', 0xe5970000),  # r7: a state is about to be destroyed
+    0xb1c86c: ('frame32_drive', 0xe92d4070),     # a creature is steered: (body's controller, velocity)
+    0xb1c478: ('frame32_face', 0xe92d4830),      # and turned: (body's controller, point, part s0)
+    0xb1c9a8: ('frame32_drive_turn', 0xeebd2ac0),   # s6 of the angle in a step, at most s8
+    0xb1cb14: ('frame32_drive_gain', 0xee2e1a08),   # s6 of the way to the velocity in a step
+    0xb1c660: ('frame32_face_turn', 0xee084a00),    # s16 of the angle s0 in a step; s0 is s10 with a limit
+    0xe8f164: ('frame32_velocity', 0xe92d4bf0),  # a body's velocity is set
+    0x9a0184: ('frame32_simulated', 0xe59f0048), # the physics world has made its step
+    0xc93f9c: ('frame32_skip', 0xe92d4bf0, 'may return'),   # the trail of the captain, a point each step
+    0xc94044: ('frame32_skip', 0xe92d4ff0, 'may return'),
+    0xe220c0: ('frame32_animate', 0xe1a00004),   # a layout's animations go on by s0
+    0xe220e4: ('frame32_layout', 0xe59021c0),    # a layout is ready to draw: r4, laid out with r5 and r8
+    0x100b044: ('frame32_effects', 0xe92d4070),  # a group of effects advances by s0 frames
+    0xa6b764: ('swarm32_follower', 0xe3500000),  # a Pikmin of a squad walks to its place: r5, and its leader r0
+    0xc50a10: ('swarm32_leader', 0xe5901a14),    # a leader is under control: kept at r10, the pad r11
+    0x91c0ec: ('frame32_water', 0xe92d4ff0, 'may return'),   # the water is simulated by a step
+    0xe99978: ('frame32_physics', 0xe92d4ff0),   # the physics world's step: r0 is the world
     0xfd3d50: ('screen32_layout', 0xe92d4ff0),   # nn::ui2d::Layout builds its panes: r3 is the .bflyt file
     0xfd4e44: ('screen32_place', 0xe24dd020),    # nn::ui2d::Layout::Calculate: r0 is the layout
     0xfdbfb8: ('screen32_pane', 0xe5d80040),     # nn::ui2d::Pane has its global matrix anew: r8 is the pane
@@ -75,7 +115,7 @@ def check(code):
     import struct
     want = {k: v if isinstance(v, int) else struct.unpack('<I', struct.pack('<f', v))[0]
             for k, v in zip(KINDS, VALUES) if v is not None}
-    if any(code.word(a) != w for a, (_, w) in HOOKS.items()):
+    if any(code.word(a) != w for a, (_, w, *_) in HOOKS.items()):
         return False
     for a, k in LITERALS.items():
         if abs((code.literal(a) or 0) - want[k]) > 1:

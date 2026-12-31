@@ -1,4 +1,5 @@
-// The display (nn::vi) for 32-bit guests: a name and a 60 Hz event. The window is the graphics layer's (gfx_window_win.c).
+// The display (nn::vi) for 32-bit guests: a name and an event at 60 Hz, or as often as frames are shown if that is
+// more. The window is the graphics layer's (gfx_window_win.c).
 #include "services32.h"
 
 static uint32_t fn_attach;            // nn::os::AttachReadableHandleToSystemEvent
@@ -16,9 +17,9 @@ static int nvsync;
 
 static void vsync_thread(void *arg) {
     (void)arg;
-    uint64_t next = plat_now_ns();
+    uint64_t next = plat_now_ns(), period = frame32_rate() > 60 ? (uint64_t)(1e9 / frame32_rate()) : 16666667;
     for (;;) {
-        next += 16666667;
+        next += period;
         uint64_t now = plat_now_ns();
         if (now > next + 100000000) next = now;            // the machine slept
         if (next > now) plat_sleep_ns(next - now);

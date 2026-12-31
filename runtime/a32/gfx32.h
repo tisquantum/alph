@@ -10,6 +10,7 @@
 void gfx32_start(const char *gpu);                         // gpu: NULL for Vulkan, "null" for no drawing
 // Ends the run at that frame, saving its picture if path; with every, saves one every so many frames instead.
 void gfx32_shot(const char *path, uint64_t frame, uint64_t every);
+double frame32_rate(void);                                 // frames shown a second, 0 for the game's own 30
 
 __attribute__((noreturn, format(printf, 1, 2))) void rt32_fatal(const char *fmt, ...);
 __attribute__((format(printf, 1, 2))) void rt32_log(const char *fmt, ...);

@@ -408,8 +408,11 @@ static void present_interval_builder(Cpu32 *c) {                             // 
     to_nvnWindowBuilderSetPresentInterval(c);
 }
 #define SETTLED 300                                                          // frames until loading is over
+#define LATE 1000                                                            // of the last so many frames, a rate of their own
+static uint64_t late_ns[LATE];
 static void frame_times(uint64_t n) {
     uint64_t now = plat_now_ns();
+    late_ns[n % LATE] = now;
     if (n == SETTLED) first_ns = now, worst_ns = 0;
     else if (n > SETTLED && now - last_ns > worst_ns) worst_ns = now - last_ns;
     last_ns = now;
@@ -419,6 +422,8 @@ static void report_times(void) {
     if (n > SETTLED && last_ns > first_ns)
         rt32_log("frames %d to %llu: %.1f per second, the slowest took %.1f ms", SETTLED, (unsigned long long)n,
                  (double)(n - SETTLED) * 1e9 / (double)(last_ns - first_ns), (double)worst_ns / 1e6);
+    if (n > SETTLED + LATE)
+        rt32_log("the last %d frames: %.1f per second", LATE - 1, (LATE - 1) * 1e9 / (double)(last_ns - late_ns[(n + 1) % LATE]));
 }
 static void texture_initialize(Cpu32 *c) {                                   // (texture, const builder *)
     uint32_t guest = c->r[0];

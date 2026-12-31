@@ -1,0 +1,529 @@
+// More frames than the game has steps. Pikmin 3 moves its world 30 times a second; with frame_rate in alph.ini a frame
+// between two steps moves on, by its own length, what is seen to move: physics, steering, animation, cameras, effects,
+// layouts. Nothing is interpolated: each frame runs the game's own code with a shorter step. What the game decides (what
+// a creature does, timers, a button pressed) stays with the whole step, so that the game plays the same at any rate.
+//
+// frame32_calc runs before the game's step and says whether this frame is one. If not, it calls the parts itself. The
+// other functions are called from inside the game's code (HOOKS in recomp/a32/screen.py says where), to turn an amount
+// for a step into one for the frame or to note what the frames between are to do again.
+#include <math.h>
+#include <string.h>
+#include <stdlib.h>
+
+#include "cfg.h"
+#include "input.h"
+#include "runtime32.h"
+#include "services32.h"
+
+#define MAIN 0x02000000u
+static int more;                                    // more frames are shown than the game has steps
+static double length;                               // of a frame, in steps of the game
+static float f = 1;                                 // the same, for the amounts
+static uint32_t world;                              // of the physics
+static int own;                                     // it was moved at the last whole step
+// frames a second, frame_rate in alph.ini; 0: as the game has it, 30
+double frame32_rate(void) {
+    static double hz = -1;
+    if (hz < 0) {
+        const char *v = cfg_get("TOTK_FRAME_RATE");
+        hz = v ? atof(v) : 0;
+        if (hz < 31 || hz > 1000 || kern32_lockstep) hz = 0;
+    }
+    return hz;
+}
+static int off;                                     // this frame is not a whole step of the game
+static void compare(int after);
+static uint32_t cameras; static int own_cameras;
+static float *at(uint32_t a) { return (float *)(uintptr_t)a; }
+// The part of a way covered in this frame when a whole step covers k of what is left.
+static float part(float k) { return f == 1 ? k : k >= 1 ? 1 : k <= 0 ? 0 : 1 - powf(1 - k, f); }
+void frame32_cameras(Cpu32 *c) { cameras = c->r[0]; own_cameras = 1; }
+void frame32_timer(Cpu32 *c) { c->f32[0] *= f; }
+int frame32_chase(Cpu32 *c) {
+    if (f == 1) return 0;
+    float *p = at(c->r[0]); uint32_t a = c->r[0];
+    float v = p[14] + p[13] * f, d = p[1] - p[2], most = d * p[15];
+    if (fabsf(v) > fabsf(most)) v = most, p[14] = most; else p[14] = v;
+    // following most every step leaves (1 - k)^f of the way
+    float x = p[2] + (v == most ? d * part(p[15]) : v * f), whole = p[1] - p[0];
+    p[2] = x;
+    if (whole != 0 && fabsf((x - p[0]) / whole) <= *at(MAIN + 0x9e5da4)) return 1;
+    p[2] = p[3] = p[1]; p[10] = p[11] = 1; p[14] = 0; *(uint8_t *)(uintptr_t)(a + 16) = 1;
+    return 1;
+}
+int frame32_filter(Cpu32 *c) {                      // +0 from, +4 to, +8 shown, +0xC followed
+    uint32_t a = c->r[0]; float *p = at(a);
+    if (f == 1 || *(uint8_t *)(uintptr_t)(a + 16) || ld_u32(a + 0x14) != 2) return 0;
+    float w = part(p[10]); w = w + (1 - w) * p[11];
+    if (w > *at(MAIN + 0x9e6bcc)) w = 1;
+    p[11] = w;
+    float b = part(p[6]); b = b + (1 - b) * p[12];
+    float y = p[9] * (1 - w) + p[1] * w;
+    p[12] = b; p[3] = y; p[2] = p[0] * (1 - b) + y * b;
+    if (b > *at(MAIN + 0x9e6bd0)) {
+        p[2] = p[3] = p[1];
+        p[10] = p[11] = 1;
+        p[14] = 0;
+        *(uint8_t *)(uintptr_t)(a + 16) = 1;
+    }
+    return 1;
+}
+// the same for directions: +0 from, +0xC to, +0x18 shown, +0x24 followed
+int frame32_turn(Cpu32 *c) {
+    uint32_t a = c->r[0], lr = c->r[14]; float *p = at(a);
+    if (f == 1 || *(uint8_t *)(uintptr_t)(a + 0x30) || ld_u32(a + 0x34) != 2) return 0;
+    float w = part(p[20]); w = w + (1 - w) * p[21];
+    if (w > *at(MAIN + 0x9e6a60)) w = 1;
+    p[21] = w;
+    float b = part(p[14]); b = b + (1 - b) * p[22];
+    c->f32[0] = w; rt32_call(c, MAIN + 0x9e5708, a + 0x24, a + 0x44, a + 0xc, 0);
+    p[22] = b; c->f32[0] = b; rt32_call(c, MAIN + 0x9e5708, a + 0x18, a, a + 0x24, 0);
+    if (b > *at(MAIN + 0x9e6a64)) {
+        memcpy(p + 6, p + 3, 12); memcpy(p + 9, p + 3, 12); p[20] = p[21] = 1;
+        rt32_call(c, MAIN + 0x9e5cb8, a, 0, 0, 0); *(uint8_t *)(uintptr_t)(a + 0x30) = 1;
+    }
+    c->r[0] = a; c->r[14] = lr;
+    return 1;
+}
+// The water is simulated on the GPU, a step each time it is drawn.
+int frame32_water(Cpu32 *c) { (void)c; return off; }
+void frame32_physics(Cpu32 *c) {
+    world = c->r[0]; own = 1;
+    if (more && !off) compare(0);
+    float dt = 1.0f / 30 * f; memcpy((void *)(uintptr_t)(world + 0x230), &dt, 4);
+}
+// ---- creatures: poses and matrices on every frame
+static uint32_t creatures;
+static _Thread_local int moving;
+void frame32_creatures(Cpu32 *c) { creatures = c->r[0]; }
+int frame32_skip(Cpu32 *c) { (void)c; return off; }
+// A creature's life gauge (+0x3b4) and carry number (+0x3c0) are drawn in the world at a place the creature tells them
+// once a step. The other frames tell them only that place: the rest counts the carriers, which are counted once a step.
+int frame32_marks(Cpu32 *c) {
+    if (!off) return 0;
+    uint32_t *o = (uint32_t *)(uintptr_t)c->r[0], how = o[0x510 / 4];
+    const float *m = (const float *)(uintptr_t)o[0x4c0 / 4];
+    if (!m || (how != 1 && how != 2)) return 1;
+    float at[3];                                                 // of a 4x4 matrix by columns, or a 3x4 one by rows
+    for (int i = 0; i < 3; i++) at[i] = how == 1 ? m[12 + i] : m[4 * i + 3];
+    if (o[0x3b4 / 4]) memcpy((void *)(uintptr_t)(o[0x3b4 / 4] + 8), at, 12);
+    if (o[0x3c0 / 4]) memcpy((void *)(uintptr_t)(o[0x3c0 / 4] + 8), at, 12);
+    return 1;
+}
+void frame32_moves(Cpu32 *c) { (void)c; moving = 1; }
+void frame32_moved(Cpu32 *c) { (void)c; moving = 0; }
+void frame32_slew(Cpu32 *c) { if (moving) c->f32[6] *= f; }
+// Layouts (menus, HUD): a whole step runs what they do and readies them; on the other frames those same layouts only
+// animate on.
+static struct { uint32_t a, info, flag; } layout[256]; static volatile int layouts;
+// A layout's animation tells that it ended or came round (+0x2c, bits 0 to 2) until it is moved again, and the game
+// looks once a step. What happens in a frame between two steps waits in bits 28 to 30 for the next step's own update.
+enum { ENDED = 1, TOLD = 7, WAITS = 28 };
+enum { BEFORE_STEP, AFTER_STEP, BEFORE_FRAME };
+static void told(uint32_t a, int when, uint32_t before[256], int *k) {
+    for (uint32_t p = ld_u32(a + 8); p != a + 4; p = ld_u32(p + 4)) {
+        uint32_t *w = (uint32_t *)(uintptr_t)(p + 0x28);
+        if (when == BEFORE_STEP) { if (*at(p + 0x20) != 0) *w &= ~((uint32_t)ENDED << WAITS); }   // started again since
+        else if (when == AFTER_STEP) *w = (*w | (*w >> WAITS & TOLD)) & ~((uint32_t)TOLD << WAITS);
+        else if (*k < 256) before[(*k)++] = *w & TOLD;
+    }
+    for (uint32_t p = ld_u32(a + 0x2c); p != a + 0x28; p = ld_u32(p + 4)) {
+        uint32_t child = ld_u32(p + 8);
+        if (ld_u32(ld_u32(child) + 0x2c) == MAIN + 0xfd4fc8) told(child, when, before, k);
+    }
+}
+static void put_off(uint32_t a, const uint32_t before[256], int *k) {   // after a frame between: as the step left it
+    for (uint32_t p = ld_u32(a + 8); p != a + 4; p = ld_u32(p + 4)) {
+        uint32_t *w = (uint32_t *)(uintptr_t)(p + 0x28);
+        if (*k < 256) *w = (*w & ~(uint32_t)TOLD) | (*w & TOLD) << WAITS | before[(*k)++];
+    }
+    for (uint32_t p = ld_u32(a + 0x2c); p != a + 0x28; p = ld_u32(p + 4)) {
+        uint32_t child = ld_u32(p + 8);
+        if (ld_u32(ld_u32(child) + 0x2c) == MAIN + 0xfd4fc8) put_off(child, before, k);
+    }
+}
+static int tells(uint32_t a) { return ld_u32(ld_u32(a) + 0x2c) == MAIN + 0xfd4fc8; }
+void frame32_animate(Cpu32 *c) {
+    c->f32[0] = f;
+    if (more && tells(c->r[4])) told(c->r[4], BEFORE_STEP, NULL, NULL);
+}
+void frame32_layout(Cpu32 *c) {
+    if (!more) return;
+    if (tells(c->r[4])) told(c->r[4], AFTER_STEP, NULL, NULL);
+    int i = __atomic_fetch_add(&layouts, 1, __ATOMIC_RELAXED);
+    if (i < 256) layout[i].a = c->r[4], layout[i].info = c->r[5], layout[i].flag = c->r[8];
+}
+static void lay_out(Cpu32 *c) {
+    int k = layouts < 256 ? layouts : 256;
+    for (int i = 0; i < k; i++) {
+        uint32_t a = layout[i].a, v = ld_u32(a);
+        uint32_t before[256]; int n1 = 0, n2 = 0, t = tells(a);
+        if (t) told(a, BEFORE_FRAME, before, &n1);
+        c->f32[0] = f; rt32_call(c, ld_u32(v + 0x2c), a, 0, 0, 0);
+        if (t) put_off(a, before, &n2);
+        rt32_call(c, ld_u32(v + 0x48), a, layout[i].info, layout[i].flag, 0);
+        rt32_call(c, MAIN + 0x840c, 0, 0, 0, 0);
+        memcpy(at(a + 0xa8), at(c->r[0] + 0x1c0), 8);   // drawn when it carries the number of the frame
+    }
+}
+int frame32_pose(Cpu32 *c) {
+    if (!off) return 0;
+    rt32_call(c, MAIN + 0x966a28, c->r[4], 0, 0, 0);
+    c->r[4] = ld_u32(c->r[13] + 8); c->r[13] += 16;
+    return 1;
+}
+int frame32_placed(Cpu32 *c) {
+    if (!off) return 0;
+    uint32_t sp = c->r[13] + 0x40;
+    for (int i = 0; i < 4; i++) c->r[4 + i] = ld_u32(sp + 4 * i);
+    c->r[11] = ld_u32(sp + 16); c->r[13] = sp + 24;
+    return 1;
+}
+// What an animation met on the frames between two steps, for the game's code to find at the next step.
+static struct { uint32_t a, events, ends; } met[4096]; static volatile int mets;
+// nn frame control: +4 frame, +8 speed, +0xC left to go, +0x14 start, +0x18 end, +0x1C at the end, +0x20 state
+static void play(uint32_t a) {
+    float *p = at(a); uint16_t *ends = (uint16_t *)(uintptr_t)(a + 0x24); *ends = 0;
+    uint32_t state = ld_u32(a + 0x20), mode = ld_u32(a + 0x1c);
+    if (state > 1) return;
+    float v = p[2] * f;
+    if (state == 1) {
+        if (!(p[3] > 0)) return;
+        if (p[3] - v < 0) p[1] += p[3], p[3] = 0;
+        else p[3] -= fabsf(v), p[1] += v;
+    } else p[1] += v;
+    float lo = p[5], hi = p[6];
+    if (p[2] == 0) p[1] = p[1] > hi ? hi : p[1] < lo ? lo : p[1];
+    else if (p[2] > 0) {
+        if (p[1] < hi) return;
+        if (mode == 2) p[1] = hi - (p[1] - hi), p[2] = -p[2], *ends = 2;
+        else if (mode == 1) p[1] = p[1] - hi + lo, *ends = 2;
+        else if (mode == 0) p[1] = hi, *ends = 1;
+    } else {
+        if (!(p[1] < lo)) return;
+        if (mode == 2) p[1] = lo + (lo - p[1]), p[2] = -p[2], *ends = 4;
+        else if (mode == 1) p[1] = p[1] - lo + hi, *ends = 4;
+        else if (mode == 0) p[1] = lo, *ends = 1;
+    }
+}
+int frame32_animation(Cpu32 *c) {
+    if (f == 1 || !moving) return 0;
+    uint32_t a = c->r[0], lr = c->r[14], *events = (uint32_t *)(uintptr_t)(a + 0x50);
+    uint16_t *ends = (uint16_t *)(uintptr_t)(a + 0x4c);
+    uint32_t e = *events, d = *ends;
+    play(a + 0x28);
+    if (ld_u32(a + 0x20)) rt32_call(c, MAIN + 0xde4520, a, 0, 0, 0);
+    if (off) {
+        uint32_t ne = ld_u32(a + 0x20) ? *events : 0, nd = *ends;
+        if (ne | nd) {
+            int i = __atomic_fetch_add(&mets, 1, __ATOMIC_RELAXED);
+            if (i < 4096) met[i].a = a, met[i].events = ne, met[i].ends = nd;
+        }
+        *events = e; *ends = (uint16_t)d;
+    } else {
+        for (int i = 0, k = mets < 4096 ? mets : 4096; i < k; i++)
+            if (met[i].a == a) *events |= met[i].events, *ends |= (uint16_t)met[i].ends;
+    }
+    c->r[0] = 1; c->r[14] = lr;
+    return 1;
+}
+static int listed(uint32_t head, uint32_t a) {
+    for (uint32_t e = ld_u32(head + 4); e != head; e = ld_u32(e + 4)) if (ld_u32(e + 8) == a) return 1;
+    return 0;
+}
+static void poses(Cpu32 *c) {
+    uint32_t list = ld_u32(creatures + 0xe4), k = ld_u32(list + 8), *p = (uint32_t *)(uintptr_t)ld_u32(list + 4), m = 0;
+    for (uint32_t i = 0; i < k; i++)
+        if (listed(creatures + 0xb0, p[i]) || listed(creatures + 0xbc, p[i])) p[m++] = p[i];
+    *(uint32_t *)(uintptr_t)(list + 8) = m;
+    rt32_call(c, MAIN + 0x9a01d8, creatures, 0, list, 0);
+}
+// ---- steering. A whole step decides where a creature goes and turns it by a part of the way; the other frames of the
+// step steer on to the same goal, each by its share. A captain under the stick is steered by the stick as it is on that
+// frame.
+static struct { uint32_t control, body, creature, face; float to[3], gain; int gone, falls; } drive[4096];
+static volatile int drives;
+static struct { uint32_t state, creature; int gone; } walk[8]; static volatile int walks;
+static _Thread_local int steering;                  // by one of the other frames
+static int kept(volatile int *n, int most) { int k = *n; return k < most ? k : most; }
+void frame32_walk(Cpu32 *c) {
+    if (!more || steering) return;
+    int i = __atomic_fetch_add(&walks, 1, __ATOMIC_RELAXED);
+    if (i < 8) walk[i].state = c->r[0], walk[i].creature = c->r[1], walk[i].gone = 0;
+}
+void frame32_state_ends(Cpu32 *c) {
+    for (int i = 0, k = kept(&walks, 8); i < k; i++) if (walk[i].state == c->r[7]) walk[i].gone = 1;
+}
+enum { DRIVE, FACE };
+static void steered(Cpu32 *c, int face) {
+    if (!more || steering) return;
+    int i = __atomic_fetch_add(&drives, 1, __ATOMIC_RELAXED);
+    if (i >= 4096) return;
+    uint32_t body = ld_u32(c->r[0] + 0x98);
+    drive[i].control = c->r[0];
+    drive[i].body = body;
+    drive[i].creature = body ? ld_u32(body + 0x160) : 0;
+    drive[i].face = (uint32_t)face;
+    memcpy(drive[i].to, at(c->r[1]), 12); drive[i].gain = c->f32[0]; drive[i].gone = !body;
+    drive[i].falls = body && drive[i].to[1] == *at(body + 0x120);   // its height is left to the physics
+}
+void frame32_drive(Cpu32 *c) {
+    if (!steering && cameras) swarm32_push(c, ld_u32(ld_u32(cameras + 0x14)));
+    steered(c, DRIVE);
+}
+void frame32_face(Cpu32 *c) { steered(c, FACE); }
+void frame32_drive_turn(Cpu32 *c) { if (f != 1) c->f32[6] = part(c->f32[6]), c->f32[8] *= f; }
+void frame32_drive_gain(Cpu32 *c) { if (f != 1) c->f32[6] = part(c->f32[6]); }
+void frame32_face_turn(Cpu32 *c) {
+    if (f != 1) c->f32[16] = c->f32[0] == c->f32[10] ? part(c->f32[16]) : c->f32[16] * f;
+}
+// set by other code (a jump, a blow): the steering before it is over
+void frame32_velocity(Cpu32 *c) {
+    if (!more || steering || c->r[14] == MAIN + 0xb1cc2c) return;
+    for (int i = 0, k = kept(&drives, 4096); i < k; i++)
+        if (drive[i].body == c->r[0] && drive[i].face != FACE) drive[i].gone = 1;
+    for (int i = 0, k = kept(&walks, 8); i < k; i++) if (walk[i].creature == ld_u32(c->r[0] + 0x160)) walk[i].gone = 1;
+}
+static int lives(uint32_t a) { return listed(creatures + 0xb0, a) || listed(creatures + 0xbc, a); }
+static void steer(Cpu32 *c) {
+    int kd = kept(&drives, 4096), kw = kept(&walks, 8);
+    steering = 1;
+    for (int i = 0; i < kw; i++) {
+        if (walk[i].gone || !(ld_u16(walk[i].state + 0x58) & 0x10) || !lives(walk[i].creature)) {
+            walk[i].gone = 1;
+            continue;
+        }
+        rt32_call(c, MAIN + 0xc4e3b8, walk[i].state, walk[i].creature, 0, 0);
+    }
+    c->r[13] -= 16;
+    uint32_t alive = 0;
+    for (int i = 0; i < kd; i++) {
+        if (drive[i].gone) continue;
+        int walked = 0;
+        for (int j = 0; j < kw; j++) walked |= !walk[j].gone && walk[j].creature == drive[i].creature;
+        if (walked) continue;
+        if (drive[i].creature != alive && !lives(drive[i].creature)) { drive[i].gone = 1; continue; }
+        alive = drive[i].creature;
+        memcpy(at(c->r[13]), drive[i].to, 12);
+        if (drive[i].face != FACE && drive[i].falls) *at(c->r[13] + 4) = *at(drive[i].body + 0x120);
+        c->f32[0] = drive[i].gain;
+        static const uint32_t how[] = {0xb1c86c, 0xb1c478};
+        rt32_call(c, MAIN + how[drive[i].face], drive[i].control, c->r[13], 0, 0);
+    }
+    c->r[13] += 16;
+    steering = 0;
+}
+// Bodies the game's code puts in their place at each step (held, carried, on the ground) stay there on the other frames
+// too, where the physics would let them fall, and one whose velocity it sets gets it again. Of one that also goes by
+// its velocity only the height is held. Which these are shows in what changed between the physics of two steps,
+// whatever code did it.
+typedef struct { uint32_t body; float at[3], v[3]; } Body;
+static Body before[4096]; static int befores;
+static struct { uint32_t body, creature, set, sets; float to[3], v[3]; int after; } place[4096]; static int places;
+static void remember(void) {
+    befores = 0;
+    if (!world) return;
+    uint32_t list = ld_u32(world + 0x218), k = ld_u32(list + 8), p = ld_u32(list + 4);
+    befores = k < 4096 ? (int)k : 4096;
+    for (int i = 0; i < befores; i++) {
+        uint32_t b = ld_u32(p + 4 * (uint32_t)i);
+        before[i].body = b;
+        memcpy(before[i].at, at(b + 0x104), 12);
+        memcpy(before[i].v, at(b + 0x11c), 12);
+    }
+}
+static void compare(int after) {
+    uint32_t list = ld_u32(world + 0x218), k = ld_u32(list + 8), p = ld_u32(list + 4);
+    for (uint32_t i = 0, j = 0; i < k && places < 4096; i++) {
+        uint32_t b = ld_u32(p + 4 * i), set = 0, sets = 0;
+        if (j >= (uint32_t)befores || before[j].body != b)
+            for (j = 0; j < (uint32_t)befores && before[j].body != b; j++) {
+        }
+        if (j >= (uint32_t)befores) continue;       // new
+        const float *to = at(b + 0x104), *v = at(b + 0x11c);
+        for (int m = 0; m < 3; m++)
+            set |= (uint32_t)(to[m] != before[j].at[m]) << m, sets |= (uint32_t)(v[m] != before[j].v[m]) << m;
+        j++;
+        if (!(set | sets)) continue;
+        place[places].body = b;
+        place[places].creature = ld_u32(b + 0x160);
+        place[places].set = set;
+        place[places].sets = sets;
+        place[places].after = after;
+        memcpy(place[places].to, to, 12); memcpy(place[places++].v, v, 12);
+    }
+}
+void frame32_simulated(Cpu32 *c) { (void)c; if (more && !off && world) remember(); }
+static int again;                                   // not the first of the frames between two steps
+static int steers(uint32_t body) {                  // and goes on from the speed the frame before gave it
+    uint32_t creature = ld_u32(body + 0x160);
+    for (int i = 0, k = kept(&walks, 8); i < k; i++) if (!walk[i].gone && walk[i].creature == creature) return 1;
+    for (int i = 0, k = kept(&drives, 4096); i < k; i++)
+        if (!drive[i].gone && drive[i].face != FACE && drive[i].body == body) return 1;
+    return 0;
+}
+static void put(Cpu32 *c, int after) {
+    steering = 1;
+    c->r[13] -= 16;
+    for (int i = 0; i < places; i++) {
+        if ((after && !place[i].after) || !lives(place[i].creature)) continue;
+        uint32_t b = place[i].body; const float *was = at(b + 0x104); float *v = at(b + 0x11c), *to = at(c->r[13]);
+        if (!again || !steers(b)) for (int j = 0; j < 3; j++) if (place[i].sets >> j & 1) v[j] = place[i].v[j];
+        int goes = fabsf(v[0]) + fabsf(v[2]) > 1;
+        if (!place[i].set) continue;
+        for (int j = 0; j < 3; j++) to[j] = place[i].set >> j & 1 && (j == 1 || !goes) ? place[i].to[j] : was[j];
+        rt32_call(c, MAIN + 0xe8e17c, b, c->r[13], 0, 0);
+    }
+    c->r[13] += 16;
+    steering = 0;
+}
+// Working the poses out moves some bodies, which the creatures' own code then puts right at a whole step.
+static void poses_only(Cpu32 *c) {
+    static struct { uint32_t body; uint8_t state[0x34]; } was[4096];
+    uint32_t list = ld_u32(world + 0x218), k = ld_u32(list + 8), p = ld_u32(list + 4);
+    if (k > 4096) k = 4096;
+    for (uint32_t i = 0; i < k; i++)
+        was[i].body = ld_u32(p + 4 * i), memcpy(was[i].state, at(was[i].body + 0x104), sizeof was[i].state);
+    poses(c);
+    for (uint32_t i = 0; i < k; i++) memcpy(at(was[i].body + 0x104), was[i].state, sizeof was[i].state);
+}
+// the players' pads (+0x210 the sticks) copy a controller's, whose number is at +0x254
+static void sticks(void) {
+    uint32_t table = ld_u32(MAIN + 0x189de18);
+    for (uint32_t i = 0; table && i < 2; i++) {
+        uint32_t pad = table + 0x10 + 0x4f0 * i, from = ld_u32(pad + 0x238);
+        if (!from || !ld_u8(pad + 0x23c) || memcmp(at(pad + 0x210), at(from + 0x210), 16)) continue;
+        uint32_t id = ld_u32(from + 0x254); int32_t was[4], now[4]; if (id > 1) continue;
+        input32_sticks((int)id, was, now);
+        for (int k = 0; k < 4; k++) if (now[k] != was[k]) at(pad + 0x210)[k] = (float)now[k] / 32767;
+    }
+}
+void frame32_effects(Cpu32 *c) {
+    c->f32[0] *= f;
+}
+// ---- the throw cursor. The stick moves a place that keeps its way from the captain (+4 of the aim, from the captain
+// at +0); the game lays it on the ground (+0x10), casts a ray at it to what the captain points at, and finds that on
+// the screen (+0xBC of the cursor). The other frames do the same with their captain and camera. What the cursor counts
+// or remembers stays as the whole step left it.
+static struct { uint32_t aim, gyro, on, cursor, view, proj, a, b; int seen, free, shown; } aims[4]; static int aimed;
+static uint32_t cursor;
+// The mouse points, as the gyro of a controller does: its way moves the place itself, seen from the camera, on every
+// frame. What finds no room, because the captain throws no further, turns the camera to that side.
+#define POINT_UNITS 0.35f                           // of the world for a count of the mouse
+static struct { uint32_t aim; float to[2], side[2], across; } point;
+static int pointing(void) {
+    static int is, once;
+    static unsigned seen;
+    if (!once || seen != cfg_version()) {
+        const char *v = cfg_get("TOTK_MOUSE_AIM");
+        once = 1, seen = cfg_version(), is = !v || !*v || atoi(v);
+    }
+    return is && !kern32_lockstep;                  // the other machine is told of buttons and sticks alone
+}
+void frame32_aim_speed(Cpu32 *c) {                  // r4 the aim; s16, s18, s20 the stick's way, s22 its speed
+    c->f32[22] *= f;
+    float *a = at(c->r[4]), way[2];
+    point.aim = 0;
+    if (!pointing() || !cameras || !ld_u32(c->r[4]) || ld_u32(c->r[4]) != swarm32_leader_of(0)) return;
+    input_pointer_want();
+    input_pointer_take(way);
+    if (way[0] == 0 && way[1] == 0) return;
+    uint32_t camera = ld_u32(ld_u32(cameras + 0x14));
+    const float *eye = at(camera + 0x6c), *to = at(camera + 0x78);
+    float x = to[0] - eye[0], z = to[2] - eye[2], l = hypotf(x, z), ahead = -way[1] * POINT_UNITS;
+    if (!(l > 0)) return;
+    x /= l, z /= l;
+    point.aim = c->r[4], point.across = way[0] * POINT_UNITS, point.side[0] = -z, point.side[1] = x;
+    a[1] += x * ahead - z * point.across, a[3] += z * ahead + x * point.across;
+    point.to[0] = a[1] + c->f32[16] * c->f32[22], point.to[1] = a[3] + c->f32[20] * c->f32[22];
+}
+void frame32_aim_kept(Cpu32 *c) {
+    if (!point.aim || point.aim != c->r[4]) return;
+    const float *a = at(point.aim);
+    float over = (point.to[0] - a[1]) * point.side[0] + (point.to[1] - a[3]) * point.side[1], most = fabsf(point.across);
+    over = point.across > 0 ? fminf(fmaxf(over, 0), most) : fmaxf(fminf(over, 0), -most);
+    if (over != 0) input_pointer_back(over / POINT_UNITS);
+    point.aim = 0;
+}
+void frame32_aim(Cpu32 *c) {
+    if (off || !more || aimed == 4) return;
+    memset(&aims[aimed], 0, sizeof *aims);
+    aims[aimed].aim = c->r[0], aims[aimed].gyro = c->r[1], aims[aimed].on = c->r[2]; aimed++;
+}
+void frame32_aim_seen(Cpu32 *c) {
+    if (!off && aimed && c->r[0] + 0x700 == aims[aimed - 1].aim) aims[aimed - 1].seen = 1;
+}
+void frame32_aim_screen(Cpu32 *c) {
+    if (off || !aimed || c->r[14] != MAIN + 0xcaae18) return;
+    uint32_t *s = (uint32_t *)(uintptr_t)c->r[13]; int i = aimed - 1;
+    if (c->r[4] + 0x700 != aims[i].aim) return;
+    aims[i].free = 1, aims[i].cursor = c->r[8], aims[i].view = c->r[3];
+    aims[i].proj = s[0], aims[i].a = s[1], aims[i].b = s[2];
+}
+void frame32_cursor(Cpu32 *c) {
+    if (!cursor) cursor = c->r[0];
+    if (!off) for (int i = 0; i < aimed; i++) if (aims[i].cursor == c->r[0]) aims[i].shown = 1;
+}
+static void aim(Cpu32 *c) {
+    for (int i = 0; i < aimed; i++) {
+        if (!aims[i].free || !aims[i].shown) continue;
+        uint32_t cur = aims[i].cursor, sp = c->r[13]; static uint8_t was[0x3d4];
+        rt32_call(c, MAIN + 0xcab504, aims[i].aim, aims[i].gyro, aims[i].on, 0);
+        memcpy(was, at(cur), sizeof was);
+        c->r[13] = sp - 48;
+        float *p = at(sp - 32); uint32_t *s = (uint32_t *)(uintptr_t)(sp - 48);
+        uint32_t control = aims[i].aim - 0x700;
+        memcpy(p, at(aims[i].aim + 0x10), 12);
+        // what the captain points at (+4): forgotten and found again
+        rt32_call(c, MAIN + 0xc9d2b8, control + 4, 0, 0, 0);
+        rt32_call(c, MAIN + 0xca8950, control, sp - 32, 0, 0);
+        if (aims[i].seen) rt32_call(c, MAIN + 0xca9008, control, sp - 32, 0, 0);
+        s[0] = aims[i].proj, s[1] = aims[i].a, s[2] = aims[i].b;
+        rt32_call(c, MAIN + 0xca5ae4, cur + 0xbc, 0, sp - 32, aims[i].view);
+        c->r[13] = sp;
+        rt32_call(c, MAIN + 0xa8f688, 0, ld_u32(cur + 0x10c), 0, 0);
+        uint8_t *now = (uint8_t *)(uintptr_t)cur;                // of all this, keep only where the cursor lies
+        memcpy(was + 0xc8, now + 0xc8, 12), memcpy(was + 0x110, now + 0x110, 24), memcpy(was + 0x350, now + 0x350, 48);
+        memcpy(now, was, sizeof was);
+    }
+}
+int frame32_calc(Cpu32 *c) {
+    static double due; static int64_t steps; static int first;
+    if (!length) {
+        double hz = frame32_rate();
+        more = hz > 0;
+        length = more ? 30 / hz : 1;
+        f = (float)length;
+        due = 1;
+    }
+    // a whole step whenever a thirtieth of a second is full: at 144 frames a second after 4 frames or 5
+    off = more && due < 1 - 1e-6;
+    if (!off) due -= 1, first = 1;
+    due += length;
+    if (!off && frame32_rate() > 0) input_script_step(steps++);
+    again = off && !first;
+    if (off && first) { first = 0; mets = 0; if (own && world) compare(1); }
+    if (!off) {
+        swarm32_step();
+        remember();
+        own = 0;
+        own_cameras = 0;
+        layouts = 0;
+        aimed = 0;
+        drives = walks = places = 0;
+        if (more) world = 0;
+        return 0;
+    }
+    uint32_t r0 = c->r[0];
+    sticks();
+    if (own_cameras) rt32_call(c, MAIN + 0xd63c4c, cameras, 0, 0, 0);
+    if (own && creatures) put(c, 0), steer(c);
+    if (own && world && creatures) poses_only(c);
+    if (own && world) { rt32_call(c, MAIN + 0xe99784, world, 0, 0, 0); if (creatures) put(c, 1); }
+    // what the game readies of each creature for the picture: whether it is seen, and the matrices effects follow
+    if (own && creatures) rt32_call(c, MAIN + 0x9a0820, creatures, 0, 0, 0);
+    if (own && creatures) aim(c);
+    lay_out(c);
+    c->r[0] = r0;
+    return 1;
+}

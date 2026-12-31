@@ -351,6 +351,7 @@ int main(int argc, char **argv) {
     }
     if (shaders) {                              // tools/alph_shaders.py
         plat_timer_1ms();
+        settings32_start();                     // a setup leaves an alph.ini to edit before the first start
         gfx32_start(NULL);
         return shaders == 1 ? vk_pipeline_prepare_shaders() : vk_pipeline_warm_shaders();
     }

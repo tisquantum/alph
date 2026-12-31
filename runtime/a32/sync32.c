@@ -200,6 +200,7 @@ void sync32_step(void) {                                   // before player 1's 
         NetInput local;
         net32_check(step + 1, sum ^ kern32_now_ns());
         input_poll(&local.buttons, &local.stick[0], &local.stick[1], &local.stick[2], &local.stick[3]);
+        swarm32_input(0, &local.buttons, local.stick);
         net32_exchange(step, &local, input);
     }
     plat_mutex_lock(&lock);

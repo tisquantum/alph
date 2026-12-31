@@ -219,6 +219,7 @@ void screen32_layout(Cpu32 *c) {
         if (mark && !memcmp(p, "pae1", 4) && below) below--;
         if ((memcmp(p, "pic1", 4) && memcmp(p, "wnd1", 4)) || step < 84) continue;
         if (!memcmp(p + 12, "P_Area", 6)) continue;             // pieces of the area map, which has buttons on it
+        if (!memcmp(p + 12, "P_TextCapture", 13)) continue;     // the glow of a level's name: a picture of the text, not a backdrop
         float pos[2], wh[2];
         memcpy(pos, p + 44, 8), memcpy(wh, p + 76, 8);
         if (covers(wh[0], pos[0], 1280)) wh[0] *= width / 1280.0f;
@@ -231,7 +232,12 @@ void screen32_layout(Cpu32 *c) {
 static _Thread_local int clear;
 void screen32_movie(Cpu32 *c) {
     float *fb = (float *)(uintptr_t)c->r[8];
-    if ((width == 1280 && height == 720) || fb[1] != 1280 || fb[2] != 720) return;
+    if (width == 1280 && height == 720) return;
+    if (fb[1] == 640 && fb[2] == 360) {                    // one that a layout shows, through a target half the picture's size
+        fb[5] = width / 2, fb[6] = height / 2;
+        return;
+    }
+    if (fb[1] != 1280 || fb[2] != 720) return;
     fb[3] = (width - 1280) / 2, fb[4] = (height - 720) / 2;
     fb[5] = fb[3] + 1280, fb[6] = fb[4] + 720;
     clear = 1;

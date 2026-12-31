@@ -16,13 +16,14 @@
 #ifdef ALPH   // Pikmin 3 Deluxe (tools/build_alph.py); the first key of an action is the one its prompts show
 #define DEFAULT_KEYS \
     {KEY_W, B_SL_UP}, {KEY_A, B_SL_LEFT}, {KEY_S, B_SL_DOWN}, {KEY_D, B_SL_RIGHT},                  /* move */ \
-    {KEY_UP, B_SR_UP}, {KEY_LEFT, B_SR_LEFT}, {KEY_DOWN, B_SR_DOWN}, {KEY_RIGHT, B_SR_RIGHT},       /* camera, second source */ \
+    {KEY_UP, B_SQUAD_UP}, {KEY_LEFT, B_SQUAD_LEFT}, {KEY_DOWN, B_SQUAD_DOWN}, {KEY_RIGHT, B_SQUAD_RIGHT}, \
+    {KEY_G, B_SQUAD}, {KEY_LALT, B_LOOK},                                     /* the mouse moves the squad, the camera */ \
     {KEY_MOUSE_L, B_A}, {KEY_SPACE, B_A}, {KEY_ENTER, B_A}, {KEY_MOUSE_R, B_B}, {KEY_BACKSPACE, B_B}, /* throw, whistle */ \
     {KEY_F, B_X}, {KEY_R, B_Y}, {KEY_Z, B_L}, {KEY_X, B_R},                   /* charge, switch leader, choose who to throw */ \
     {KEY_C, B_ZL}, {KEY_LSHIFT, B_ZR}, {KEY_MOUSE_M, B_ZR},                   /* camera behind the leader, lock on */ \
     {KEY_Q, B_LEFT}, {KEY_E, B_RIGHT}, {KEY_H, B_UP}, {KEY_N, B_DOWN},        /* dodge left and right, hints */ \
     {KEY_LCTRL, B_STICK_L}, {KEY_V, B_STICK_R}, {KEY_P, B_PLUS}, {KEY_TAB, B_MINUS}, {KEY_M, B_MINUS}   /* pause, KopPad */
-enum { DEFAULT_KEY_COUNT = 29 };
+enum { DEFAULT_KEY_COUNT = 31 };
 #else
 #define DEFAULT_KEYS \
     {KEY_W, B_SL_UP}, {KEY_A, B_SL_LEFT}, {KEY_S, B_SL_DOWN}, {KEY_D, B_SL_RIGHT},                  /* move */ \
@@ -42,9 +43,19 @@ enum { DEFAULT_KEY_COUNT = 28 };
     {PAD_RSTICK, B_STICK_R}, {PAD_L, B_L}, {PAD_R, B_R}, {PAD_START, B_PLUS}, {PAD_BACK, B_MINUS}, \
     {PAD_DPAD_LEFT, B_LEFT}, {PAD_DPAD_UP, B_UP}, {PAD_DPAD_RIGHT, B_RIGHT}, {PAD_DPAD_DOWN, B_DOWN}, {PAD_ZL, B_ZL}, \
     {PAD_ZR, B_ZR}
-#define NINTENDO_PADS DEFAULT_PADS(B_B, B_A, B_Y, B_X)
-#define XBOX_PADS DEFAULT_PADS(B_A, B_B, B_X, B_Y)
+#ifdef ALPH
+#define MORE_PADS \
+    , {PAD_LS_LEFT, B_SL_LEFT}, {PAD_LS_UP, B_SL_UP}, {PAD_LS_RIGHT, B_SL_RIGHT}, {PAD_LS_DOWN, B_SL_DOWN}, \
+    {PAD_RS_LEFT, B_SR_LEFT}, {PAD_RS_UP, B_SR_UP}, {PAD_RS_RIGHT, B_SR_RIGHT}, {PAD_RS_DOWN, B_SR_DOWN}, \
+    {PAD_TOUCH_LEFT, B_SQUAD_LEFT}, {PAD_TOUCH_UP, B_SQUAD_UP}, {PAD_TOUCH_RIGHT, B_SQUAD_RIGHT}, \
+    {PAD_TOUCH_DOWN, B_SQUAD_DOWN}, {PAD_RSTICK, B_SQUAD}
+enum { DEFAULT_PAD_COUNT = 29 };
+#else
+#define MORE_PADS
 enum { DEFAULT_PAD_COUNT = 16 };
+#endif
+#define NINTENDO_PADS DEFAULT_PADS(B_B, B_A, B_Y, B_X) MORE_PADS
+#define XBOX_PADS DEFAULT_PADS(B_A, B_B, B_X, B_Y) MORE_PADS
 _Static_assert(sizeof (Binding[]){DEFAULT_KEYS} / sizeof (Binding) == DEFAULT_KEY_COUNT, "DEFAULT_KEY_COUNT");
 
 static const InputMap defaults = {{DEFAULT_KEYS}, DEFAULT_KEY_COUNT, {{NINTENDO_PADS}, {XBOX_PADS}},
@@ -54,11 +65,20 @@ InputMap input_map = {{DEFAULT_KEYS}, DEFAULT_KEY_COUNT, {{NINTENDO_PADS}, {XBOX
 
 static const char *const action_names[ACTION_COUNT] = {
     "A", "B", "X", "Y", "LCLICK", "RCLICK", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "LEFT", "UP", "RIGHT", "DOWN",
-    "LSTICK_LEFT", "LSTICK_UP", "LSTICK_RIGHT", "LSTICK_DOWN", "RSTICK_LEFT", "RSTICK_UP", "RSTICK_RIGHT", "RSTICK_DOWN", "SHAKE"};
-static const char *const pad_names[PAD_COUNT] = {
+    "LSTICK_LEFT", "LSTICK_UP", "LSTICK_RIGHT", "LSTICK_DOWN", "RSTICK_LEFT", "RSTICK_UP", "RSTICK_RIGHT", "RSTICK_DOWN", "SHAKE",
+#ifdef ALPH
+    "SQUAD_LEFT", "SQUAD_UP", "SQUAD_RIGHT", "SQUAD_DOWN", "SQUAD", "LOOK",
+#endif
+};
+static const char *const pad_names[PAD_ALL] = {
     NULL, "south", "east", "west", "north", "lstick", "rstick", "l", "r", "start", "back",
     "dpad_left", "dpad_up", "dpad_right", "dpad_down", "zl", "zr", "lpaddle1", "rpaddle1", "lpaddle2", "rpaddle2",
-    "touchpad"};
+    "touchpad",
+#ifdef ALPH
+    [PAD_LS_LEFT] = "lstick_left", "lstick_up", "lstick_right", "lstick_down", "rstick_left", "rstick_up", "rstick_right",
+    "rstick_down", "touch_left", "touch_up", "touch_right", "touch_down",
+#endif
+};
 static const char *const key_names[KEY_COUNT] = {   // each group starts at its id; the ids of a group are consecutive
     [KEY_A] = "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u",
     "v", "w", "x", "y", "z",
@@ -75,7 +95,7 @@ static const char *const key_names[KEY_COUNT] = {   // each group starts at its 
 
 const char *input_action_name(int action) { return action >= 0 && action < ACTION_COUNT ? action_names[action] : NULL; }
 const char *input_key_name(int key) { return key > KEY_NONE && key < KEY_COUNT ? key_names[key] : NULL; }
-const char *input_pad_name(int pad) { return pad > PAD_NONE && pad < PAD_COUNT ? pad_names[pad] : NULL; }
+const char *input_pad_name(int pad) { return pad > PAD_NONE && pad < PAD_ALL ? pad_names[pad] : NULL; }
 
 void input_map_reset(void) { input_map = defaults; }
 
@@ -86,8 +106,8 @@ int input_key_id(const char *name) {
 }
 
 int input_pad_id(const char *name) {
-    for (int p = PAD_SOUTH; p < PAD_COUNT; p++)
-        if (!strcasecmp(pad_names[p], name)) return p;
+    for (int p = PAD_SOUTH; p < PAD_ALL; p++)
+        if (pad_names[p] && !strcasecmp(pad_names[p], name)) return p;
     return PAD_NONE;
 }
 
@@ -131,6 +151,15 @@ static void pads_put(InputMap *m, int layout, int action, const uint8_t *list, i
         t[m->npads[layout]++] = (PadBinding){list[i], (uint8_t)action};
 }
 
+// Whether a gamepad input can be bound to the action: TotK's sticks stay the gamepad's own.
+static int takes_pads(int action) {
+#ifdef ALPH
+    return action != B_SHAKE;
+#else
+    return action < B_SL_LEFT;
+#endif
+}
+
 int input_map_bind(const char *button, const char *list) {
     int action = -1;
     for (int a = 0; a < ACTION_COUNT; a++)
@@ -144,7 +173,7 @@ int input_map_bind(const char *button, const char *list) {
         tok = trim(tok);
         if (!strcasecmp(tok, "none")) { none = 1; continue; }
         int ok = 0;
-        if (!strncasecmp(tok, "pad:", 4) && action < B_SL_LEFT) {
+        if (!strncasecmp(tok, "pad:", 4) && takes_pads(action)) {
             const char *name = trim(tok + 4);
             int p = input_pad_id(name);
             if (!strcasecmp(name, "default")) pad_def = ok = 1;
@@ -165,6 +194,9 @@ int input_map_bind(const char *button, const char *list) {
         if (bad) rt_log("input: bind %s: no valid entry, keeping the defaults", button);
         return 0;
     }
+#ifdef ALPH
+    if (action >= B_SL_LEFT && action <= B_SR_DOWN && !np && !none) pad_def = 1;   // keys alone leave the stick its own way
+#endif
     uint8_t list_k[INPUT_BINDING_MAX];
     int n = key_def ? input_map_keys_of(&defaults, action, list_k, INPUT_BINDING_MAX) : 0;
     for (int i = 0; i < nk && n < INPUT_BINDING_MAX; i++) list_k[n++] = keys[i];
@@ -196,6 +228,11 @@ void input_map_configure(void) {
         int n = input_map_keys_of(&input_map, a, list, INPUT_BINDING_MAX);
         for (int i = 0; i < n; i++) bound[list[i]] = 1;
     }
+    uint8_t pad_bound[PAD_LAYOUT_COUNT][PAD_ALL] = {0};
+#ifdef ALPH   // the same for the gamepad, whose every input has a default here
+    for (int l = 0; l < PAD_LAYOUT_COUNT; l++)
+        for (int i = 0; i < input_map.npads[l]; i++) pad_bound[l][input_map.pads[l][i].pad] = 1;
+#endif
     for (int a = 0; a < ACTION_COUNT; a++) {
         if (lined[a]) continue;
         int n = input_map_keys_of(&defaults, a, list, INPUT_BINDING_MAX), w = 0;
@@ -204,8 +241,10 @@ void input_map_configure(void) {
         keys_put(&input_map, a, list, w);
         for (int l = 0; l < PAD_LAYOUT_COUNT; l++) {
             uint8_t pads[INPUT_PAD_BINDING_MAX];
-            int np = input_map_pads_of(&defaults, a, l, pads, INPUT_PAD_BINDING_MAX);
-            pads_put(&input_map, l, a, pads, np);
+            int np = input_map_pads_of(&defaults, a, l, pads, INPUT_PAD_BINDING_MAX), kept = 0;
+            for (int i = 0; i < np; i++)
+                if (!pad_bound[l][pads[i]]) pads[kept++] = pads[i];
+            pads_put(&input_map, l, a, pads, kept);
         }
     }
 }
@@ -379,9 +418,39 @@ uint64_t input_map_pad_buttons(const uint8_t down[PAD_COUNT], int layout) {
     const PadBinding *t = input_map.pads[layout];
     uint64_t b = 0;
     for (int i = 0; i < input_map.npads[layout]; i++)
-        if (down[t[i].pad]) b |= 1ull << t[i].action;
+        if (t[i].pad < PAD_COUNT && t[i].action < B_SL_LEFT && down[t[i].pad]) b |= 1ull << t[i].action;
     return b;
 }
+
+#ifdef ALPH
+static float pushed(const uint8_t *down, const float *way, int pad) {
+    return pad >= PAD_LS_LEFT ? way[pad - PAD_LS_LEFT] : down[pad] ? 1 : 0;
+}
+uint64_t input_map_pad_ways(const float way[PAD_WAYS], int layout) {
+    const PadBinding *t = input_map.pads[layout];
+    uint64_t b = 0;
+    for (int i = 0; i < input_map.npads[layout]; i++)
+        if (t[i].pad >= PAD_LS_LEFT && t[i].action < B_SL_LEFT && way[t[i].pad - PAD_LS_LEFT] > .5f) b |= 1ull << t[i].action;
+    return b;
+}
+int input_map_pad_held(const uint8_t down[PAD_COUNT], const float way[PAD_WAYS], int layout, int action) {
+    const PadBinding *t = input_map.pads[layout];
+    for (int i = 0; i < input_map.npads[layout]; i++)
+        if (t[i].action == action && pushed(down, way, t[i].pad) > .5f) return 1;
+    return 0;
+}
+void input_map_pad_vector(const uint8_t down[PAD_COUNT], const float way[PAD_WAYS], int layout, int first, float out[2]) {
+    const PadBinding *t = input_map.pads[layout];
+    float to[4] = {0};
+    for (int i = 0; i < input_map.npads[layout]; i++) {
+        int a = t[i].action - first;
+        if (a >= 0 && a < 4) to[a] = fmaxf(to[a], pushed(down, way, t[i].pad));
+    }
+    out[0] = to[2] - to[0], out[1] = to[1] - to[3];
+    float l = sqrtf(out[0] * out[0] + out[1] * out[1]);
+    if (l > 1) out[0] /= l, out[1] /= l;
+}
+#endif
 
 uint64_t input_toggle_zl(InputZlToggle *state, uint64_t keys, int active, unsigned capture) {
     const uint64_t zl = 1ull << B_ZL;

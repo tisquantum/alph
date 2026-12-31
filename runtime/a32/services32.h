@@ -18,6 +18,12 @@ void host32_return_1(Cpu32 *c);
 void services32_bind(void);
 void devices32_bind(void);
 void input32_bind(void);
+double frame32_rate(void);                         // frame32.c: frames shown a second, 0 for the game's own 30
+void swarm32_input(int player, uint64_t *buttons, int32_t sticks[4]);   // swarm32.c: takes the right stick
+void swarm32_step(void);
+uint32_t swarm32_leader_of(int player);                 // 0: they control none
+int swarm32_push(struct Cpu32 *c, uint32_t camera);
+void input32_sticks(int player, int32_t was[4], int32_t now[4]);   // as the game last read them, and as they are
 void glyphs32_texture(uint32_t mem, uint32_t w, uint32_t h, uint32_t size);   // glyphs32.c: a texture was set up
 void glyphs32_frame(void);
 void screen32_view(uint32_t *w, uint32_t *h);      // the shape alph.ini asks for, as a size

@@ -24,7 +24,7 @@ def link_map(out):
     scratch = out / 'map'
     scratch.mkdir(exist_ok=True)
     zig = [sys.executable, '-m', 'ziglang']
-    r = subprocess.run([*zig, 'c++', '-march=x86_64_v3', '-O2', '-g0', f'@{out / "link.rsp"}', str(out / 'libvulkan-1.a'),
+    r = subprocess.run([*zig, 'c++', '-march=x86_64_v3', '-O2', '-g0', f'@{out / "link.rsp"}', str(out / 'libvulkan-1.a'), str(build_alph.sdl3() / 'lib' / 'libSDL3.dll.a'),
                         *build_alph.LIBS, '-o', str(scratch / 'alph.exe')],
                        capture_output=True, text=True, env={**os.environ, 'ZIG_VERBOSE_LINK': '1'})
     command = next((x for x in (r.stdout + r.stderr).splitlines() if x.lstrip().startswith('lld-link')), None)
