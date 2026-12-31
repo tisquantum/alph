@@ -1,2 +1,4 @@
-/* The icon of alph.exe and of the Alph.exe that sets it up and starts it (tools/build_alph.py, tools/release_alph.py). */
+/* The icon of alph.exe, and the manifest it shares with totk.exe: UTF-8 as the code page, so that folders of any name work,
+   and window sizes in the pixels of the screen. tools/build_alph.py links it. */
 1 ICON "alph.ico"
+1 24 "../totk.manifest"

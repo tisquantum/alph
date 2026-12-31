@@ -168,7 +168,7 @@ class Build:
     def shaders(self):
         """Not needed to play: without it the game stops for a moment whenever it meets a new shader."""
         def share(line):
-            m = re.search(r'(\d+)/(\d+)', line)
+            m = re.search(r'prepare: (\d+) of (\d+) pairs', line)
             return int(m[1]) / int(m[2]) if m and int(m[2]) else None
         if self.run('shaders', [PYTHON, APP / 'tools/alph_shaders.py', '--romfs', self.f.dump / 'romfs', '--exefs', self.f.dump / 'exefs',
                                 '--out', self.f.game], share):
