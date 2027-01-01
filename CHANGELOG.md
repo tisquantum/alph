@@ -2,6 +2,16 @@
 
 What each release brings. The release workflow publishes the part under a version's heading as that release's notes.
 
+## v0.5.2
+
+**The mouse aims on its own.** Walking no longer pulls the cursor to the front of your leader. Once you have moved the mouse, the cursor stays where you put it on the screen while you walk any way you like, and it reaches as far as when you stand still. Using a gamepad gives the cursor back to the stick.
+
+**Mouse aiming online.** It works in online co-op and bingo battles too, for both players. Both players need v0.5.2.
+
+**Bingo battles start again.** With a frame rate above 30 the game closed when a bingo battle began.
+
+**No more slow motion.** When the PC could not reach the chosen frame rate, as on the title screen and in the menus, the whole game ran slower. It now keeps its speed and shows fewer frames. Only below 30 frames a second does it slow down, as on the console.
+
 ## v0.5.1
 
 **Alph updates itself.** When it starts it asks GitHub for a newer version. If there is one, choose **Update now** and Alph downloads it, checks it against the release's checksum, puts it in place and starts again. Your save and settings stay. **Not now** starts the game as before.

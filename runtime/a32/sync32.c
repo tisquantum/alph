@@ -168,6 +168,29 @@ int sync32_next_sticks(int player, int32_t was[4], int32_t now[4]) {
     memcpy(was, input[player].stick, sizeof next.stick), memcpy(now, next.stick, sizeof next.stick);
     return 1;
 }
+// The way of a player's mouse for the throw cursor: of the step, once, or of the next one while its frames are made.
+// 0: the mouse does not have the cursor. Both machines move both cursors by it.
+int sync32_point(int player, float way[2]) {
+    NetInput next, *in = &input[player];
+    way[0] = way[1] = 0;
+    if (undo32_now()) {
+        if (!net32_peek(step, player, &next)) return in->mouse;
+        in = &next;
+    }
+    for (int i = 0; i < 2; i++) way[i] = (float)in->point[i] / NET32_POINT, in->point[i] = 0;
+    return in->mouse;
+}
+static void point(NetInput *in) {                          // this player's, for a step to come
+    static float rest[2];
+    float way[2];
+    input_pointer_take(way);
+    in->mouse = frame32_pointing() && input_kbm_last();
+    for (int i = 0; i < 2; i++) {
+        float v = (rest[i] + way[i]) * NET32_POINT;
+        v = !in->mouse ? 0 : v > 32767 ? 32767 : v < -32767 ? -32767 : v;
+        in->point[i] = (int16_t)v, rest[i] = in->mouse ? (v - (float)in->point[i]) / NET32_POINT : 0;
+    }
+}
 int sync32_player(void) { return online ? net32_me() : -1; }
 
 void sync32_random(Cpu32 *c) {                             // before sead::Random::getU32: r0 is the generator
@@ -210,6 +233,7 @@ void sync32_step(void) {                                   // before player 1's 
         net32_check(step + 1, sum ^ kern32_now_ns());
         input_poll(&local.buttons, &local.stick[0], &local.stick[1], &local.stick[2], &local.stick[3]);
         swarm32_input(0, &local.buttons, local.stick);
+        point(&local);
         net32_exchange(step, &local, input);
     }
     plat_mutex_lock(&lock);

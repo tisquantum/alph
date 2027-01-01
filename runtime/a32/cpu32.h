@@ -71,6 +71,7 @@ void frame32_creatures(Cpu32 *c);
 int frame32_skip(Cpu32 *c);
 int frame32_marks(Cpu32 *c);
 void frame32_cursor(Cpu32 *c);
+void frame32_aim_reach(Cpu32 *c);
 void frame32_aim(Cpu32 *c);
 void frame32_aim_seen(Cpu32 *c);
 void frame32_aim_speed(Cpu32 *c);

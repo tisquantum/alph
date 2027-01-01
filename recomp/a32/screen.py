@@ -27,6 +27,7 @@ HOOKS = {
     0x9a0af0: ('frame32_skip', 0xe92d4010, 'may return'),       # its last,
     0xcab504: ('frame32_aim', 0xe92d4ff0),                       # the throw cursor: its way from the captain,
     0xcb3b80: ('frame32_aim_speed', 0xed940a01),                 # how fast the stick moves it,
+    0xcb3bd4: ('frame32_aim_reach', 0xe3580000),                 # how far it may go: r0, by motion controls
     0xcb3d6c: ('frame32_aim_kept', 0xe28dd018),                  # that it is within reach of the captain now,
     0xca9008: ('frame32_aim_seen', 0xe92d4ff0),                  # whether something stands before it,
     0xca5ae4: ('frame32_aim_screen', 0xe92d48f0),                # where that is on the screen,

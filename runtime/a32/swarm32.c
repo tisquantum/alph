@@ -15,6 +15,7 @@
 #include "input.h"
 #include "runtime32.h"
 #include "services32.h"
+#include "undo32.h"
 
 enum { STICK_R_WAYS = 15 << 20, MOST = 256 };
 #define REACH 180.0f                                       // a squad of 100 is about 60 across
@@ -62,6 +63,7 @@ void swarm32_step(void) {
 }
 void swarm32_leader(Cpu32 *c) {                            // r11 the pad, r10 where the leader is kept
     uint32_t table = ld_u32(PAD_TABLE), i = table ? (c->r[11] - table - 0x10) / 0x4f0 : 9;
+    if (undo32_now()) return;                              // a frame of this machine alone
     if (i < 2) player[i].leader = ld_u32(c->r[10]), player[i].age = 0;
 }
 void swarm32_follower(Cpu32 *c) {                          // r5 a Pikmin of a squad, r0 its leader

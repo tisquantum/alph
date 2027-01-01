@@ -42,7 +42,7 @@ static const Row controls[] = {
      LIST("auto", "xbox", "nintendo"), LIST("Automatic", "The bottom button", "The right button")},
     {"MOTION", "Motion sensors", "For the game's own motion controls. Turn those on in the game's options too.", "1", no_yes, off_on},
     {"RUMBLE_STRENGTH", "Rumble", "In percent. 0 turns it off.", "130", .from = 0, .to = 300, .step = 10},
-    {"MOUSE_AIM", "Mouse", "Aiming, it turns the camera at the edge. Online it always turns the camera.", "1", no_yes, LIST("Turns the camera", "Aims")},
+    {"MOUSE_AIM", "Mouse", "Aiming, it turns the camera at the edge.", "1", no_yes, LIST("Turns the camera", "Aims")},
     {"MOUSE_SENS", "Mouse speed", "0 turns the mouse off.", "1", .from = 0, .to = 10, .step = .1},
     {"PROMPTS", "Button prompts", "What the game's hints show.", "live",
      LIST("live", "pc", "xbox", "playstation", "nintendo"), LIST("Of the device in use", "Keyboard and mouse", "Xbox", "PlayStation", "Nintendo")}};

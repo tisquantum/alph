@@ -2,11 +2,13 @@
 #pragma once
 #include <stdint.h>
 
-#define NET32_PROTOCOL 2                                   // raise it whenever two versions would compute different things
+#define NET32_PROTOCOL 3                                   // raise it whenever two versions would compute different things
 #define NET32_PORT 35100
 #define NET32_RELAY_PORT 35101
 
-typedef struct { uint64_t buttons; int32_t stick[4]; } NetInput;                      // left x, y, right x, y
+// stick: left x, y, right x, y. mouse: it has the throw cursor; point: its way there, in counts times NET32_POINT
+typedef struct { uint64_t buttons; int32_t stick[4]; int16_t point[2]; int mouse; } NetInput;
+#define NET32_POINT 16
 #define NET32_RELAY "piks3.fly.dev"                        // unless `relay` in alph.ini names another: relay/README.md
 
 enum { NET32_CONNECTING, NET32_OPEN, NET32_LOADING };      // reaching the other side; a player can join; getting the host's save

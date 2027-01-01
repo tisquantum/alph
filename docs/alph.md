@@ -74,7 +74,7 @@ Larger are the targets with the picture's full height, those of four fifths of i
 
 ## Frame rate
 
-Without a setting the game shows its own 30 frames a second. `frame_rate` in `alph.ini` (or `TOTK_FRAME_RATE`), read at the start, asks for another rate, 60, 90, 120, 144 or any other. Every frame is a real one: nothing is interpolated. The game still decides what happens 30 times a second, and the frames between two such steps run its own code for what is seen to move, each by its own share of a step (`runtime/a32/frame32.c`; the places in the game's code are `HOOKS` in `recomp/a32/screen.py`). At 144 a step is followed by 3 or 4 such frames.
+Without a setting the game shows its own 30 frames a second. `frame_rate` in `alph.ini` (or `TOTK_FRAME_RATE`), read at the start, asks for another rate, 60, 90, 120, 144 or any other. Every frame is a real one: nothing is interpolated. The game still decides what happens 30 times a second, and the frames between two such steps run its own code for what is seen to move, each by its own share of a step (`runtime/a32/frame32.c`; the places in the game's code are `HOOKS` in `recomp/a32/screen.py`). At 144 a step is followed by 3 or 4 such frames. A machine that cannot show the rate asked for gets fewer and longer frames (`frame_length`), so the game keeps its speed down to 30 frames a second, and is slower only below that, as on the console.
 
 | On every frame | Once a step |
 |---|---|
@@ -117,7 +117,7 @@ Esc releases the mouse. The defaults are the `ALPH` tables of `runtime/input_map
 
 Every action takes any keys and any inputs of the gamepad: `bind_A = key:mouse_l, pad:south`. The ways of a stick are inputs too (`pad:rstick_up`), and so are those of a finger on the touchpad (`pad:touch_up`). An action that is a way of a stick follows them by degrees; a button is pressed when one is past half way. An input that a line binds leaves the action that had it by default.
 
-**The mouse as a pointer.** The mouse moves the throw cursor over the ground on every frame, in place of the console's motion controls (`frame32_aim_speed` in `frame32.c`). The cursor keeps the game's own limit, 400 units from the leader, and the camera turns when it is pushed past that. `mouse_aim = 0` gives the mouse to the camera alone, which it always has online.
+**The mouse as a pointer.** The mouse moves the throw cursor over the ground on every frame, in place of the console's motion controls (`frame32_aim_speed` in `frame32.c`). Once the mouse has moved, walking no longer pushes the cursor ahead of the leader: it goes along with them and stays where it is on the screen, until a gamepad is used. The cursor keeps the game's own limit for motion controls, 400 units from the leader, walking or not, and the camera turns when it is pushed past that. `mouse_aim = 0` gives the mouse to the camera alone. Online the way of each player's mouse is exchanged with the buttons of a step (`sync32_point`), and both machines move both cursors by it, each seen from that player's own camera; the cursor then follows the mouse by the same few steps as everything else that is pressed.
 
 **Motion controls.** A gamepad with motion sensors (DualSense, DualShock 4, Switch controllers) reports them to the game as the console's controller does, and the game's own motion aiming uses them once it is turned on in the game's options. `motion = 0` hides the sensors. First player only, and off online. The cursor then moves on the game's 30 steps a second, not on every frame. Tried with a made-up signal, not yet with a real controller.
 

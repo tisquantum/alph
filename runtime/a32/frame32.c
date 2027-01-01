@@ -274,7 +274,8 @@ int frame32_placed(Cpu32 *c) {
         uint32_t creature = c->r[4], model = more ? ld_u32(creature + 0x374) : 0;
         if (!model) return 0;
         rt32_call(c, ld_u32(ld_u32(model) + 0x3c), model, 0, 0, 0);
-        uint32_t skeleton = c->r[0] ? ld_u32(c->r[0] + 0xe8) : 0;
+        // the class with a skeleton (+0xe8); in bingo battles some are of the plain one, which ends before that
+        uint32_t skeleton = c->r[0] && ld_u32(c->r[0] + 0x10) == MAIN + 0x16b5a4c ? ld_u32(c->r[0] + 0xe8) : 0;
         if (!skeleton) return 0;
         int n = ld_u16(skeleton + 0x28);
         placed.creature = creature, placed.bones = ld_u32(skeleton + 0x10), placed.n = n < BONES ? n : BONES;
@@ -565,33 +566,67 @@ static struct { uint32_t aim, gyro, on, cursor, view, proj, a, b; int seen, free
 static uint32_t cursor;
 // The mouse points, as the gyro of a controller does: its way moves the place itself, seen from the camera, on every
 // frame. What finds no room, because the captain throws no further, turns the camera to that side.
+//
+// The game also lets the stick that walks push the cursor, ahead of the captain. Once the mouse has moved, the cursor is
+// the mouse's alone, until a gamepad is used: it goes along with the captain and stays where it is on the screen, so it
+// turns with the camera. Who never touches the mouse aims by walking, as with a gamepad.
 #define POINT_UNITS 0.35f                           // of the world for a count of the mouse
-static struct { uint32_t aim; float to[2], side[2], across; } point;
-static int pointing(void) {
+//
+// Online the mouse's way is part of what the players exchange for each step, and both machines move both cursors by it.
+// The frames between two steps go the way of the next one, and what they did is forgotten with them (`ahead`).
+static struct { uint32_t aim; float to[2], side[2], across; } point;       // of this machine's player, until it is kept
+typedef struct { uint32_t aim, step; float x, z; } Held;   // the cursor a mouse has, and where the camera looked then
+static Held held[2], ahead[2];
+static uint32_t whole_steps;
+int frame32_pointing(void) {
     static int is, once;
     static unsigned seen;
     if (!once || seen != cfg_version()) {
         const char *v = cfg_get("TOTK_MOUSE_AIM");
         once = 1, seen = cfg_version(), is = !v || !*v || atoi(v);
     }
-    return is && !kern32_lockstep;                  // the other machine is told of buttons and sticks alone
+    return is;
 }
+static int between(void) { return off && kern32_lockstep; }
 void frame32_aim_speed(Cpu32 *c) {                  // r4 the aim; s16, s18, s20 the stick's way, s22 its speed
     c->f32[22] *= f;
     float *a = at(c->r[4]), way[2];
+    uint32_t leader = ld_u32(c->r[4]);
+    int online = sync32_player() >= 0, me = online ? sync32_player() : 0, who = 0;
     point.aim = 0;
-    if (!pointing() || !cameras || !ld_u32(c->r[4]) || ld_u32(c->r[4]) != swarm32_leader_of(0)) return;
-    input_pointer_want();
-    input_pointer_take(way);
-    if (way[0] == 0 && way[1] == 0) return;
-    uint32_t camera = ld_u32(ld_u32(cameras + 0x14));
+    while (who < 2 && (!leader || swarm32_leader_of(who) != leader)) who++;
+    if (who > online || !cameras || (uint32_t)who >= ld_u32(cameras + 0x10)) return;
+    Held *h = between() ? &ahead[who] : &held[who];
+    if (who == me && frame32_pointing()) input_pointer_want();
+    int mouse;
+    if (online) mouse = sync32_point(who, way);
+    else if ((mouse = frame32_pointing() && !kern32_lockstep)) input_pointer_take(way), mouse = input_kbm_last();
+    if (!mouse) { h->aim = 0; if (!between()) ahead[who] = *h; return; }
+    uint32_t camera = ld_u32(ld_u32(cameras + 0x14) + 0x28 * (uint32_t)who);
     const float *eye = at(camera + 0x6c), *to = at(camera + 0x78);
-    float x = to[0] - eye[0], z = to[2] - eye[2], l = hypotf(x, z), ahead = -way[1] * POINT_UNITS;
+    float x = to[0] - eye[0], z = to[2] - eye[2], l = sqrtf(x * x + z * z);   // no hypotf: both machines need the same bits
+    float share = between() ? f : 1, ahead_by = -way[1] * share * POINT_UNITS, across = way[0] * share * POINT_UNITS;
     if (!(l > 0)) return;
     x /= l, z /= l;
-    point.aim = c->r[4], point.across = way[0] * POINT_UNITS, point.side[0] = -z, point.side[1] = x;
-    a[1] += x * ahead - z * point.across, a[3] += z * ahead + x * point.across;
-    point.to[0] = a[1] + c->f32[16] * c->f32[22], point.to[1] = a[3] + c->f32[20] * c->f32[22];
+    int moved = way[0] != 0 || way[1] != 0;
+    if (moved || h->aim) {
+        if (h->aim == c->r[4] && whole_steps - h->step < 4) {
+            float same = h->x * x + h->z * z, turned = h->x * z - h->z * x, ax = a[1], az = a[3];
+            a[1] = ax * same - az * turned, a[3] = ax * turned + az * same;
+        }
+        h->aim = c->r[4], h->step = whole_steps, h->x = x, h->z = z;
+        c->f32[22] = 0;
+    }
+    if (!between()) ahead[who] = *h;
+    if (!moved) return;
+    a[1] += x * ahead_by - z * across, a[3] += z * ahead_by + x * across;
+    if (who != me || between()) return;             // whose camera the rest turns
+    point.aim = c->r[4], point.across = across, point.side[0] = -z, point.side[1] = x;
+    point.to[0] = a[1], point.to[1] = a[3];
+}
+// Walking halves the reach, which would pull the cursor in, but not for who aims with motion controls (r0). Nor here.
+void frame32_aim_reach(Cpu32 *c) {
+    for (int i = 0; i < 2; i++) if (c->r[4] && (between() ? ahead : held)[i].aim == c->r[4]) c->r[0] = 1;
 }
 void frame32_aim_kept(Cpu32 *c) {
     if (!point.aim || point.aim != c->r[4]) return;
@@ -669,6 +704,22 @@ static int undone_frame(double *due) {
     last = now, idle = __atomic_load_n(&idle_ns, __ATOMIC_RELAXED), kind = is;
     return is;
 }
+// Without lockstep: how much of a step the next frame is. At the rate asked for, always the same. A machine that cannot
+// show that many gets longer frames, as long as they take, so that the game keeps its speed; only below 30 a second does
+// it slow down, as on the console. `behind` is what the clock is ahead of the game, in steps.
+static double frame_length(void) {
+    static uint64_t last; static double usual, behind; static int all = -1;
+    double least = 30 / frame32_rate();
+    if (all < 0) all = getenv("ALPH_ALL_FRAMES") != NULL;
+    uint64_t now = plat_now_ns(); double took = (double)(now - last) / STEP_NS;
+    int first = !last;
+    last = now;
+    if (all || first || took > 6) { usual = least, behind = 0; return least; }   // it loaded something
+    usual += (fmin(took, 2) - usual) * 0.1;
+    behind = fmin(fmax(behind + took - length, -0.5), 1);
+    if (usual < least * 1.03 && behind < least) return least;
+    return fmin(fmax(usual + behind * 0.1, least), 1);
+}
 int frame32_calc(Cpu32 *c) {
     static double due; static int64_t steps; static int first;
     if (!length) {
@@ -680,7 +731,11 @@ int frame32_calc(Cpu32 *c) {
     }
     // a whole step whenever a thirtieth of a second is full: at 144 frames a second after 4 frames or 5
     if (more && kern32_lockstep) off = undone_frame(&due), f = off ? (float)length : 1;
-    else off = more && due < 1 - 1e-6;
+    else {
+        if (more) length = frame_length(), f = (float)length;
+        off = more && due < 1 - 1e-6;
+    }
+    if (!off) whole_steps++;
     if (!off) due -= 1, first = 1, late = (float)due;
     due += length;
     if (!off && more && !kern32_lockstep) input_script_step(steps++);
