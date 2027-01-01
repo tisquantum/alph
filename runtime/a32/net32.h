@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 
-#define NET32_PROTOCOL 3                                   // raise it whenever two versions would compute different things
+#define NET32_PROTOCOL 4                                   // raise it whenever two versions would compute different things
 #define NET32_PORT 35100
 #define NET32_RELAY_PORT 35101
 

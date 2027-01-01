@@ -84,7 +84,7 @@ A property changed once a step by a part `k` of what is left changes by `1 - (1 
 
 Some creatures' own code turns bones after the animation has posed them: a Pikmin's head to its leader, the ring of the ship. That code runs once a step. What it changed is found by comparing the bones before and after, and the frames between do the same to theirs (`frame32_own_end`, `bend`); without that these parts jump back on every other frame. The two parts known to turn steadily run their own code instead, by the frame's share.
 
-Measured in area B with 100 Pikmin, about 40 of them following, on an RTX 5070 Ti at 2.4:1: 90, 120 and 144 are held without a slow frame; the title screen and the menus reach about 90, held back by one processor thread. Against 30, leaders walk and gather speed alike, throws rise as high, and the water moves as fast. Followers on the run stand wider, by about a fifth at 144, because bodies that are moved in shorter steps run into one another less. Online the frames between two steps are undone again, see [Online co-op](#online-co-op).
+Measured in area B with 100 Pikmin, about 40 of them following, on an RTX 5070 Ti at 2.4:1: 90, 120 and 144 are held without a slow frame; the title screen and the menus reach about 90, held back by one processor thread. Against 30, leaders and followers walk and gather speed alike, throws rise as high, and the water moves as fast. Creatures that touch are moved apart by the frame's share of what a step does (`frame32_contact`); in full on every frame, followers in a bunch jumped about. Online the frames between two steps are undone again, see [Online co-op](#online-co-op).
 
 ## Moving the squad
 
@@ -99,7 +99,7 @@ The settings page (`options32.c`) edits the same file. The start screen shows it
 | Game | Switch button | Keyboard and mouse |
 |---|---|---|
 | Move | left stick | W A S D |
-| Look around | right stick | mouse, once the cursor is at its limit; mouse with Left Alt held |
+| Look around | right stick | mouse with the middle button or Left Alt held |
 | Aim the throw cursor | with the leader, or motion controls | mouse |
 | Move the squad | touchpad, or right stick held in | arrow keys, mouse with G held |
 | Throw, pluck, punch, confirm | A | left button, Space, Enter |
@@ -108,7 +108,7 @@ The settings page (`options32.c`) edits the same file. The start screen shows it
 | Switch leader, use item | Y | R |
 | Choose who to throw | L, R | mouse wheel, Z, X |
 | Camera behind the leader | ZL | C |
-| Lock on | ZR | Left Shift, middle button |
+| Lock on | ZR | Left Shift |
 | Dodge left, right | D-pad | Q, E |
 | Hints | D-pad up | H |
 | Pause, KopPad | +, - | P, Tab or M |
@@ -117,7 +117,7 @@ Esc releases the mouse. The defaults are the `ALPH` tables of `runtime/input_map
 
 Every action takes any keys and any inputs of the gamepad: `bind_A = key:mouse_l, pad:south`. The ways of a stick are inputs too (`pad:rstick_up`), and so are those of a finger on the touchpad (`pad:touch_up`). An action that is a way of a stick follows them by degrees; a button is pressed when one is past half way. An input that a line binds leaves the action that had it by default.
 
-**The mouse as a pointer.** The mouse moves the throw cursor over the ground on every frame, in place of the console's motion controls (`frame32_aim_speed` in `frame32.c`). Once the mouse has moved, walking no longer pushes the cursor ahead of the leader: it goes along with them and stays where it is on the screen, until a gamepad is used. The cursor keeps the game's own limit for motion controls, 400 units from the leader, walking or not, and the camera turns when it is pushed past that. `mouse_aim = 0` gives the mouse to the camera alone. Online the way of each player's mouse is exchanged with the buttons of a step (`sync32_point`), and both machines move both cursors by it, each seen from that player's own camera; the cursor then follows the mouse by the same few steps as everything else that is pressed.
+**The mouse as a pointer.** The mouse moves the throw cursor over the ground on every frame, in place of the console's motion controls (`frame32_aim_speed` in `frame32.c`). Once the mouse has moved, walking no longer pushes the cursor ahead of the leader: it goes along with them and stays where it is on the screen, until a gamepad is used. The cursor keeps the game's own limit for motion controls, 400 units from the leader, walking or not. The camera turns with the mouse while the middle button is held (`bind_LOOK`), and the cursor stays where it is on the screen. `mouse_aim = 0` gives the mouse to the camera alone. Online the way of each player's mouse is exchanged with the buttons of a step (`sync32_point`), and both machines move both cursors by it, each seen from that player's own camera; the cursor then follows the mouse by the same few steps as everything else that is pressed.
 
 **Motion controls.** A gamepad with motion sensors (DualSense, DualShock 4, Switch controllers) reports them to the game as the console's controller does, and the game's own motion aiming uses them once it is turned on in the game's options. `motion = 0` hides the sensors. First player only, and off online. The cursor then moves on the game's 30 steps a second, not on every frame. Tried with a made-up signal, not yet with a real controller.
 

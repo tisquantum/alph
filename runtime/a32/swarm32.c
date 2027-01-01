@@ -36,7 +36,13 @@ static struct { float x, y; uint32_t leader; int age; } player[2] = {{.age = 100
 static struct { uint32_t pikmin, leader; } follow[2][MOST];          // of this step and the one before
 static volatile int follows[2]; static int now;
 
-uint32_t swarm32_leader_of(int who) { return player[who].age > 2 ? 0 : player[who].leader; }
+// Who controls a leader, also while it whistles, throws or falls, when the game does not ask for its pad; else -1.
+int swarm32_player_of(uint32_t leader) {
+    int who = -1;
+    for (int i = 0; i < 2; i++)
+        if (leader && player[i].leader == leader && (who < 0 || player[i].age < player[who].age)) who = i;
+    return who;
+}
 
 // s: left x, y, right x, y
 void swarm32_input(int who, uint64_t *buttons, int32_t s[4]) {

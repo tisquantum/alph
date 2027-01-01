@@ -62,14 +62,14 @@ Choose **Settings** on the start screen. In the game, F1 or Esc opens the same p
 |---|---|---|
 | Move | left stick | W A S D |
 | Aim | the leader, or motion controls | mouse |
-| Camera | right stick | mouse past the cursor's reach, or with Left Alt held |
+| Camera | right stick | mouse with the middle button held |
 | Move the squad | touchpad, or right stick held in | arrow keys, or mouse with G held |
 | Throw, pluck, punch | A | left button, Space |
 | Whistle | B | right button |
 | Charge | X | F |
 | Switch leader | Y | R |
 | Choose who to throw | L, R | mouse wheel |
-| Lock on | ZR | Left Shift, middle button |
+| Lock on | ZR | Left Shift |
 | Dodge | D-pad | Q, E |
 
 The rest, and how to rebind: [docs/alph.md](docs/alph.md#controls). `squad_stick = 1` gives the right stick to the squad. Motion controls have to be turned on in the game's own options as well.

@@ -17,10 +17,10 @@
 #define DEFAULT_KEYS \
     {KEY_W, B_SL_UP}, {KEY_A, B_SL_LEFT}, {KEY_S, B_SL_DOWN}, {KEY_D, B_SL_RIGHT},                  /* move */ \
     {KEY_UP, B_SQUAD_UP}, {KEY_LEFT, B_SQUAD_LEFT}, {KEY_DOWN, B_SQUAD_DOWN}, {KEY_RIGHT, B_SQUAD_RIGHT}, \
-    {KEY_G, B_SQUAD}, {KEY_LALT, B_LOOK},                                     /* the mouse moves the squad, the camera */ \
+    {KEY_G, B_SQUAD}, {KEY_MOUSE_M, B_LOOK}, {KEY_LALT, B_LOOK},              /* the mouse moves the squad, the camera */ \
     {KEY_MOUSE_L, B_A}, {KEY_SPACE, B_A}, {KEY_ENTER, B_A}, {KEY_MOUSE_R, B_B}, {KEY_BACKSPACE, B_B}, /* throw, whistle */ \
     {KEY_F, B_X}, {KEY_R, B_Y}, {KEY_Z, B_L}, {KEY_X, B_R},                   /* charge, switch leader, choose who to throw */ \
-    {KEY_C, B_ZL}, {KEY_LSHIFT, B_ZR}, {KEY_MOUSE_M, B_ZR},                   /* camera behind the leader, lock on */ \
+    {KEY_C, B_ZL}, {KEY_LSHIFT, B_ZR},                                        /* camera behind the leader, lock on */ \
     {KEY_Q, B_LEFT}, {KEY_E, B_RIGHT}, {KEY_H, B_UP}, {KEY_N, B_DOWN},        /* dodge left and right, hints */ \
     {KEY_LCTRL, B_STICK_L}, {KEY_V, B_STICK_R}, {KEY_P, B_PLUS}, {KEY_TAB, B_MINUS}, {KEY_M, B_MINUS}   /* pause, KopPad */
 enum { DEFAULT_KEY_COUNT = 31 };

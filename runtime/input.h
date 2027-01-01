@@ -18,11 +18,9 @@ int input_player_2_rumble(uint16_t low, uint16_t high, uint32_t ms);
 // what turns the right stick over to the squad.
 int input_squad(int player, float way[2]);
 // The mouse as a pointer. While on is set (asked for at each poll for 100 ms) the mouse's way, in counts, waits here
-// instead of becoming the right stick, unless B_LOOK or B_SQUAD is held. back: counts across that found no room, which turn
-// the camera after all.
+// instead of becoming the right stick, unless B_LOOK or B_SQUAD is held.
 void input_pointer_want(void);
 void input_pointer_take(float way[2]);
-void input_pointer_back(float across);
 #endif
 // 1 when keyboard and mouse are the device the player used last, 0 when the gamepad is: what is shown for pointing
 // (menu_cursor.c shows the pointer in the game's menus only for the keyboard and mouse)

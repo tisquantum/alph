@@ -125,6 +125,9 @@ void frame32_physics(Cpu32 *c) {
     if (more && !off) compare(0);
     float dt = 1.0f / 30 * f; memcpy(undo32_at((world + 0x230), 16), &dt, 4);
 }
+// Creatures that touch are moved apart by a part of how far they are in each other (s4, s6, s8; never up or down, and not
+// by walls or the ground). In full on every frame it threw a crowd about.
+void frame32_contact(Cpu32 *c) { c->f32[4] *= f, c->f32[6] *= f, c->f32[8] *= f; }
 // ---- creatures: poses and matrices on every frame
 static uint32_t creatures;
 static _Thread_local int moving;
@@ -565,7 +568,7 @@ void frame32_particle_age(Cpu32 *c) { if (fine()) c->f32[2] -= *at(c->r[4] + 0x4
 static struct { uint32_t aim, gyro, on, cursor, view, proj, a, b; int seen, free, shown; } aims[4]; static int aimed;
 static uint32_t cursor;
 // The mouse points, as the gyro of a controller does: its way moves the place itself, seen from the camera, on every
-// frame. What finds no room, because the captain throws no further, turns the camera to that side.
+// frame, as far as the captain throws. It turns the camera only while B_LOOK is held.
 //
 // The game also lets the stick that walks push the cursor, ahead of the captain. Once the mouse has moved, the cursor is
 // the mouse's alone, until a gamepad is used: it goes along with the captain and stays where it is on the screen, so it
@@ -574,7 +577,6 @@ static uint32_t cursor;
 //
 // Online the mouse's way is part of what the players exchange for each step, and both machines move both cursors by it.
 // The frames between two steps go the way of the next one, and what they did is forgotten with them (`ahead`).
-static struct { uint32_t aim; float to[2], side[2], across; } point;       // of this machine's player, until it is kept
 typedef struct { uint32_t aim, step; float x, z; } Held;   // the cursor a mouse has, and where the camera looked then
 static Held held[2], ahead[2];
 static uint32_t whole_steps;
@@ -592,10 +594,8 @@ void frame32_aim_speed(Cpu32 *c) {                  // r4 the aim; s16, s18, s20
     c->f32[22] *= f;
     float *a = at(c->r[4]), way[2];
     uint32_t leader = ld_u32(c->r[4]);
-    int online = sync32_player() >= 0, me = online ? sync32_player() : 0, who = 0;
-    point.aim = 0;
-    while (who < 2 && (!leader || swarm32_leader_of(who) != leader)) who++;
-    if (who > online || !cameras || (uint32_t)who >= ld_u32(cameras + 0x10)) return;
+    int online = sync32_player() >= 0, me = online ? sync32_player() : 0, who = swarm32_player_of(leader);
+    if (who < 0 || who > online || !cameras || (uint32_t)who >= ld_u32(cameras + 0x10)) return;
     Held *h = between() ? &ahead[who] : &held[who];
     if (who == me && frame32_pointing()) input_pointer_want();
     int mouse;
@@ -620,21 +620,10 @@ void frame32_aim_speed(Cpu32 *c) {                  // r4 the aim; s16, s18, s20
     if (!between()) ahead[who] = *h;
     if (!moved) return;
     a[1] += x * ahead_by - z * across, a[3] += z * ahead_by + x * across;
-    if (who != me || between()) return;             // whose camera the rest turns
-    point.aim = c->r[4], point.across = across, point.side[0] = -z, point.side[1] = x;
-    point.to[0] = a[1], point.to[1] = a[3];
 }
 // Walking halves the reach, which would pull the cursor in, but not for who aims with motion controls (r0). Nor here.
 void frame32_aim_reach(Cpu32 *c) {
     for (int i = 0; i < 2; i++) if (c->r[4] && (between() ? ahead : held)[i].aim == c->r[4]) c->r[0] = 1;
-}
-void frame32_aim_kept(Cpu32 *c) {
-    if (!point.aim || point.aim != c->r[4]) return;
-    const float *a = at(point.aim);
-    float over = (point.to[0] - a[1]) * point.side[0] + (point.to[1] - a[3]) * point.side[1], most = fabsf(point.across);
-    over = point.across > 0 ? fminf(fmaxf(over, 0), most) : fmaxf(fminf(over, 0), -most);
-    if (over != 0) input_pointer_back(over / POINT_UNITS);
-    point.aim = 0;
 }
 void frame32_aim(Cpu32 *c) {
     if (off || !more || aimed == 4) return;

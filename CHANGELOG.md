@@ -2,6 +2,16 @@
 
 What each release brings. The release workflow publishes the part under a version's heading as that release's notes.
 
+## v0.5.3
+
+**The squad follows smoothly.** At high frame rates Pikmin that bunched up snapped about, because they pushed each other apart on every frame as hard as in a whole step of the game. They now do so by each frame's share, and keep the pace they have on the console.
+
+**The whistle stays with the mouse.** Whistling while you walk no longer pulls the cursor to the front of your leader.
+
+**Hold the middle mouse button to turn the camera.** Moving the mouse alone only aims, and no longer turns the camera at the edge of the cursor's reach. Left Alt still works too. Lock on is on Left Shift alone now. All of it can be changed under Settings, Buttons.
+
+Online, both players need v0.5.3.
+
 ## v0.5.2
 
 **The mouse aims on its own.** Walking no longer pulls the cursor to the front of your leader. Once you have moved the mouse, the cursor stays where you put it on the screen while you walk any way you like, and it reaches as far as when you stand still. Using a gamepad gives the cursor back to the stick.

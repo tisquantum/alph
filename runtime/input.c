@@ -223,7 +223,7 @@ static int32_t script_mouse[2];      // one-shot raw counts, consumed by the cam
 static float squad_way[2][2], squad_script[2][2];
 static int squad_held[2], look_held;
 static uint64_t pointer_until;       // plat_now_ns
-static float pointer_way[2], pointer_spare;
+static float pointer_way[2];
 #endif
 static int32_t script_wheel;         // one-shot wheel notches, taken with the real ones (wheel_stick); under lock
 
@@ -594,9 +594,8 @@ static void mouse_camera(int32_t out[2], int selector) {
 #ifdef ALPH
             if (now < pointer_until && !look_held && !squad_held[0]) {
                 pointer_way[0] += (float)dx * mouse_sens_get(), pointer_way[1] += (float)dy * mouse_sens_get();
-                dx = (int32_t)lrintf(pointer_spare), dy = 0;
+                dx = dy = 0;
             }
-            pointer_spare = 0;
 #endif
             input_mouse_stick(dx, dy, dt, mouse_sens_get(), held);
             frame = fr;
@@ -621,12 +620,6 @@ void input_pointer_take(float way[2]) {
     plat_mutex_lock(&lock);
     memcpy(way, pointer_way, sizeof pointer_way);
     pointer_way[0] = pointer_way[1] = 0;
-    plat_mutex_unlock(&lock);
-}
-void input_pointer_back(float across) {
-    float sens = mouse_sens_get();
-    plat_mutex_lock(&lock);
-    if (sens > 0) pointer_spare += across / sens;
     plat_mutex_unlock(&lock);
 }
 int input_squad(int player, float way[2]) {

@@ -28,7 +28,6 @@ HOOKS = {
     0xcab504: ('frame32_aim', 0xe92d4ff0),                       # the throw cursor: its way from the captain,
     0xcb3b80: ('frame32_aim_speed', 0xed940a01),                 # how fast the stick moves it,
     0xcb3bd4: ('frame32_aim_reach', 0xe3580000),                 # how far it may go: r0, by motion controls
-    0xcb3d6c: ('frame32_aim_kept', 0xe28dd018),                  # that it is within reach of the captain now,
     0xca9008: ('frame32_aim_seen', 0xe92d4ff0),                  # whether something stands before it,
     0xca5ae4: ('frame32_aim_screen', 0xe92d48f0),                # where that is on the screen,
     0xca47d0: ('frame32_cursor', 0xe92d4bf0),                    # and what of the world is there
@@ -69,6 +68,7 @@ HOOKS = {
     0xa6b764: ('swarm32_follower', 0xe3500000),  # a Pikmin of a squad walks to its place: r5, and its leader r0
     0xc50a10: ('swarm32_leader', 0xe5901a14),    # a leader is under control: kept at r10, the pad r11
     0x91c0ec: ('frame32_water', 0xe92d4ff0, 'may return'),   # the water is simulated by a step
+    0xe9ad6c: ('frame32_contact', 0xed935a41),   # a body's place r3 is put right by s4, s6, s8: what it touched
     0xe99978: ('frame32_physics', 0xe92d4ff0),   # the physics world's step: r0 is the world
     0xfd3d50: ('screen32_layout', 0xe92d4ff0),   # nn::ui2d::Layout builds its panes: r3 is the .bflyt file
     0xfd4e44: ('screen32_place', 0xe24dd020),    # nn::ui2d::Layout::Calculate: r0 is the layout
