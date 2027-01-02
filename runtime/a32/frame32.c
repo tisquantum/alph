@@ -26,6 +26,7 @@ static double length;                               // of a frame, in steps of t
 static float late;                                  // the last whole step began so much after its time, in steps
 static float f = 1;                                 // the same, for the amounts
 static uint32_t world;                              // of the physics
+#define THE_WORLD (MAIN + 0x1ea9258)                // where the game has it: 0 from its destructor on
 static int own;                                     // it was moved at the last whole step
 // frames a second, frame_rate in alph.ini; 0: as the game has it, 30
 double frame32_rate(void) {
@@ -718,6 +719,8 @@ int frame32_calc(Cpu32 *c) {
         f = (float)length;
         due = 1;
     }
+    // A level that ends takes its physics, creatures and cameras with it, and their memory goes to the next one.
+    if (world && ld_u32(THE_WORLD) != world) world = creatures = 0, own = own_cameras = 0, befores = places = 0;
     // a whole step whenever a thirtieth of a second is full: at 144 frames a second after 4 frames or 5
     if (more && kern32_lockstep) off = undone_frame(&due), f = off ? (float)length : 1;
     else {

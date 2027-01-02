@@ -2,6 +2,14 @@
 
 What each release brings. The release workflow publishes the part under a version's heading as that release's notes.
 
+## v0.5.4
+
+**The story goes on after the prologue.** At 30 frames a second, the setting a new installation has, the game could close when Charlie's prologue ended and Alph's first day was about to begin. It closed with code 3.
+
+**Crash reports say what happened.** The reason now also stands at the end of the log, the part a launcher sends along.
+
+Online, both players need the same version.
+
 ## v0.5.3
 
 **The squad follows smoothly.** At high frame rates Pikmin that bunched up snapped about, because they pushed each other apart on every frame as hard as in a whole step of the game. They now do so by each frame's share, and keep the pace they have on the console.

@@ -73,13 +73,13 @@ static void finish(void) {
 
 void rt32_fatal(const char *fmt, ...) {
     static volatile int32_t ending;
+    static char why[1024];
     va_list ap;
     while (plat_xchg32(&ending, 1)) plat_sleep_ms(1000);   // another thread is reporting already
     va_start(ap, fmt);
-    fputs("STOP: ", stderr);
-    vfprintf(stderr, fmt, ap);
+    vsnprintf(why, sizeof why, fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    rt32_log("STOP: %s", why);
     Cpu32 *c = kern32_cpu();
     if (c) {
         char b[256];
@@ -93,6 +93,7 @@ void rt32_fatal(const char *fmt, ...) {
     nvn32_report();
     rt32_log("%llu frames shown", (unsigned long long)nvn32_presents());
     rt32_log("%llu SVCs", (unsigned long long)kern32_svc_count());
+    rt32_log("STOP: %s", why);                  // again: a launcher's crash report has only the end of the log
     finish();
     __builtin_unreachable();
 }
@@ -219,10 +220,18 @@ static LONG CALLBACK on_fault(EXCEPTION_POINTERS *e) {
     DWORD code = e->ExceptionRecord->ExceptionCode;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_STACK_OVERFLOW)
         return EXCEPTION_CONTINUE_SEARCH;
+    const void *pc = e->ExceptionRecord->ExceptionAddress;
+    HMODULE m = NULL;
+    char path[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, pc, &m))
+        GetModuleFileNameA(m, path, sizeof path);
+    const char *name = strrchr(path, '\\');
+    name = name ? name + 1 : path;
+    unsigned long long offset = (unsigned long long)((uintptr_t)pc - (uintptr_t)m);
     if (code == EXCEPTION_ACCESS_VIOLATION)
-        rt32_fatal("access violation, %s %#llx", e->ExceptionRecord->ExceptionInformation[0] ? "write to" : "read of",
-                   (unsigned long long)e->ExceptionRecord->ExceptionInformation[1]);
-    rt32_fatal("host exception %#lx", code);
+        rt32_fatal("access violation, %s %#llx at %s+%#llx", e->ExceptionRecord->ExceptionInformation[0] ? "write to" : "read of",
+                   (unsigned long long)e->ExceptionRecord->ExceptionInformation[1], name, offset);
+    rt32_fatal("host exception %#lx at %s+%#llx", code, name, offset);
 }
 static void catch_faults(void) { AddVectoredExceptionHandler(1, on_fault); }
 #else
