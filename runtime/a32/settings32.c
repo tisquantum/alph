@@ -22,7 +22,8 @@ static const struct { uint8_t action; const char *what; } controls[] = {
     {B_SR_UP, "look around (the mouse does too, see mouse_aim)"}, {B_SR_LEFT, NULL}, {B_SR_DOWN, NULL}, {B_SR_RIGHT, NULL},
     {B_SQUAD_UP, "move the squad"}, {B_SQUAD_LEFT, NULL}, {B_SQUAD_DOWN, NULL}, {B_SQUAD_RIGHT, NULL},
     {B_SQUAD, "while held, the right stick and the mouse move the squad (see squad_stick)"},
-    {B_LOOK, "while held, the mouse turns the camera"}};
+    {B_LOOK, "while held, the mouse turns the camera"},
+    {B_MOUSE, "switches the mouse between moving the cursor and turning the view with it (see mouse_aim)"}};
 
 static int ini(char *path, size_t n) {
     if (!plat_exe_path(path, n)) return 0;
@@ -54,13 +55,15 @@ void settings32_start(void) {                              // before anything re
           "# 1: the right stick moves the squad, as in Pikmin 1 and 2, and turns the camera while bind_SQUAD is held. 0: the\n"
           "# other way round. Not in online play, as everything that moves the squad\n#squad_stick = 0\n"
           "# 1: the mouse moves the cursor, and the camera while LOOK is held (the middle button).\n"
-          "# 0: the mouse turns the camera\n#mouse_aim = 1\n"
+          "# 2: the mouse turns the camera, and the cursor stays in the middle of the view. bind_MOUSE switches between 1 and 2.\n"
+          "# 0: the mouse turns the camera alone, and walking aims as with a gamepad\n#mouse_aim = 1\n"
           "# Motion sensors of the gamepad, for the game's own motion controls: 1 or 0\n#motion = 1\n"
           "# Rumble strength in percent, 0 (off) to 300. Volume of the game, 0 to 100\n#rumble_strength = 130\n#volume = 100\n"
           "# Buttons shown: live (those of the device in use), pc, xbox, playstation or nintendo\n#prompts = live\n"
           "# Which gamepad button is A: auto (the one labelled A), xbox (the bottom one) or nintendo (the right one)\n"
           "#pad_layout = auto\n"
-          "# Mouse speed, 0 (off) to 10\n#mouse_sens = 1\n"
+          "# Mouse speed of the cursor, 0 (mouse off) to 10, and of the camera, 0.1 to 10\n#mouse_sens = 1\n#camera_sens = 1\n"
+          "# Mouse up and down looks up and down: 1, the other way round: -1, or not at all: 0\n#camera_tilt = 1\n"
           "# Stick dead zone in percent, 0 to 50\n#stick_deadzone = 8\n\n"
           "# Controls: key:<name> and pad:<name>, separated by commas. pad:default keeps the gamepad's own button. The\n"
           "# game's prompts show the first key. Keys: a-z 0-9 space tab enter backspace lshift rshift lctrl rctrl lalt\n"

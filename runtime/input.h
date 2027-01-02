@@ -21,6 +21,12 @@ int input_squad(int player, float way[2]);
 // instead of becoming the right stick, unless B_LOOK or B_SQUAD is held.
 void input_pointer_want(void);
 void input_pointer_take(float way[2]);
+// The mouse as the camera's direction, asked for in the same way. It gets the mouse while
+// all is set, B_LOOK is held, or nothing has wanted the pointer for two seconds.
+// by_stick: as the right stick after all, this once. In counts times camera_sens, and camera_tilt up and down.
+void input_look_want(int all, int by_stick);
+void input_look_take(float way[2]);
+int input_mouse_presses(void);          // how often B_MOUSE was pressed so far
 #endif
 // 1 when keyboard and mouse are the device the player used last, 0 when the gamepad is: what is shown for pointing
 // (menu_cursor.c shows the pointer in the game's menus only for the keyboard and mouse)

@@ -14,10 +14,11 @@ enum {
     B_SL_LEFT = 16, B_SL_UP, B_SL_RIGHT, B_SL_DOWN, B_SR_LEFT, B_SR_UP, B_SR_RIGHT, B_SR_DOWN,
     B_SHAKE = 24,
 #ifdef ALPH
-    // Pikmin 3 Deluxe: where the squad is pushed, and two that change what the right stick and the mouse do while held.
+    // Pikmin 3 Deluxe: where the squad is pushed, two that change what the right stick and the mouse do while held, and
+    // one whose press changes it for the mouse until the next.
     // None of them is a button of the game (input_squad, input.h).
-    B_SQUAD_LEFT = 25, B_SQUAD_UP, B_SQUAD_RIGHT, B_SQUAD_DOWN, B_SQUAD, B_LOOK,
-    ACTION_COUNT = 31
+    B_SQUAD_LEFT = 25, B_SQUAD_UP, B_SQUAD_RIGHT, B_SQUAD_DOWN, B_SQUAD, B_LOOK, B_MOUSE,
+    ACTION_COUNT = 32
 #else
     ACTION_COUNT = 25
 #endif

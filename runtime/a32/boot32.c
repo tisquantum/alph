@@ -194,6 +194,18 @@ uint32_t rt32_call(Cpu32 *c, uint32_t addr, uint32_t a0, uint32_t a1, uint32_t a
     return c->r[0];
 }
 
+// Lockstep: the same for a call that only one of the two machines makes, as the one that shows more frames does. Threads
+// take turns after so many calls, so this one must neither count nor be where another thread gets the core: the turn would
+// end elsewhere than on the other machine, and where a level loads, with threads at work side by side, the games part.
+uint32_t rt32_call_aside(Cpu32 *c, uint32_t addr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+    int turns = c->turns, preempt = c->preempt;
+    c->turns = INT32_MAX, c->preempt = 0;
+    uint32_t r = rt32_call(c, addr, a0, a1, a2, a3);
+    c->turns = turns;
+    if (preempt) c->preempt = preempt;
+    return r;
+}
+
 // ---- what lifted code calls
 void rt32_trap(Cpu32 *c, uint32_t pc, uint32_t word) {
     char b[256];

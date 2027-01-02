@@ -277,6 +277,7 @@ void rt32_turn(Cpu32 *c) {
     Thread *t = self, *o, *best = NULL;
     if (!kern32_lockstep || !t || c != &t->cpu) { c->turns = INT32_MAX; return; }
     c->turns = TURNS;
+    sync32_turn(c, (uint32_t)t->id);
     plat_mutex_lock(&G);
     __atomic_add_fetch(&virtual_ns, TURN_NS, __ATOMIC_RELAXED);
     while (time_passes(virtual_ns)) {}

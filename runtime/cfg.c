@@ -95,6 +95,8 @@ static const char *const known[] = {
     "BIND_ZL",
     "BIND_ZR",
     "BLOCK_VIEWS_3D",
+    "CAMERA_SENS",
+    "CAMERA_TILT",
     "CLIMB_FIX",
     "CLOTH_REALTIME",
     "COLOR_BRIGHTNESS",
@@ -588,6 +590,8 @@ static const struct { const char *key, *section; } sections[] = {
     {"EXIT_BUTTONS", "input"},
     {"MOUSE_MODE", "input"},
     {"MOUSE_SENS", "input"},
+    {"CAMERA_SENS", "input"},
+    {"CAMERA_TILT", "input"},
     {"MOUSE_AIM_SCALE", "input"},
     {"WALK_KEY", "input"},
     {"TOGGLE_ZL", "input"},
@@ -814,6 +818,8 @@ static const CfgMeta metas[] = {
     {"RSTICK_DEADZONE", "", "0..50", LIVE},
     {"MOUSE_MODE", "direct", "stick|direct", LIVE},
     {"MOUSE_SENS", "1", "0..10", LIVE},
+    {"CAMERA_SENS", "1", "0.1..10", LIVE},   // Alph: a32/frame32.c, frame32_look
+    {"CAMERA_TILT", "1", "-1|0|1", LIVE},
     {"MOUSE_AIM_SCALE", "1", "0.1..3", LIVE},
     {"MENU_CURSOR", "1", "0|1", LIVE},
     {"MAP_CLICK", "0", "0|1", LIVE},   // input.c: the left mouse button is A on the Purah Pad's map

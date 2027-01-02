@@ -72,6 +72,7 @@ void swarm32_leader(Cpu32 *c) {                            // r11 the pad, r10 w
     if (undo32_now()) return;                              // a frame of this machine alone
     if (i < 2) player[i].leader = ld_u32(c->r[10]), player[i].age = 0;
 }
+int swarm32_controls(int i) { return player[i].leader && player[i].age <= 2; }
 void swarm32_follower(Cpu32 *c) {                          // r5 a Pikmin of a squad, r0 its leader
     if (!c->r[0] || kern32_lockstep) return;
     int i = __atomic_fetch_add(&follows[now], 1, __ATOMIC_RELAXED);

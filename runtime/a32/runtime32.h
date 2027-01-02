@@ -27,5 +27,6 @@ const char *rt32_describe(uint32_t addr, char *buf, size_t n);      // module+of
 
 // Calls the guest function at addr with up to four arguments; returns R0.
 uint32_t rt32_call(Cpu32 *c, uint32_t addr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3);
+uint32_t rt32_call_aside(Cpu32 *c, uint32_t addr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3);   // not counted in the thread's turn
 // The guest address of a host function: guest code reaches it through a pointer or a patched import.
 uint32_t rt32_host_function(const char *name, Fn32 fn);

@@ -9,8 +9,10 @@
 // The same mode measures whether two runs of the game on one machine compute the same thing. With
 // ALPH_SYNC=<prefix> input scripts are timed by steps instead of frames shown, and <prefix>.rnd receives a record for
 // every number drawn from a sead::Random, as four words: the step, the generator, the caller, the generator's state
-// (one word of it); and for every step its number, 0, 0 and the virtual clock. ALPH_SYNC_DUMP=<step>,<step>... writes the guest heap at those steps to <prefix>.<step>.heap, as
-// pairs of a page address (one word) and the page, without the pages that are all zero. tools/alph_sync.py compares.
+// (one word of it); for every turn of a thread that ends (kernel32.c) the step, 0xF0000000 with the thread's number, where
+// it is and the virtual clock; and for every step its number, 0, 0 and the virtual clock.
+// ALPH_SYNC_DUMP=<step>,<step>... writes the guest heap at those steps to <prefix>.<step>.heap, as pairs of a page
+// address (one word) and the page, without the pages that are all zero. tools/alph_sync.py compares.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -180,11 +182,31 @@ int sync32_point(int player, float way[2]) {
     for (int i = 0; i < 2; i++) way[i] = (float)in->point[i] / NET32_POINT, in->point[i] = 0;
     return in->mouse;
 }
+// The same for the camera. Whose mouse does not turn it has no way.
+int sync32_look(int player, float way[2]) {
+    NetInput next, *in = &input[player];
+    way[0] = way[1] = 0;
+    if (undo32_now()) {
+        if (!net32_peek(step, player, &next)) return 0;
+        in = &next;
+    }
+    for (int i = 0; i < 2; i++) way[i] = (float)in->look[i] / NET32_POINT, in->look[i] = 0;
+    return 1;
+}
+static void look(NetInput *in) {                           // this player's, for a step to come
+    static float rest[2];
+    float way[2];
+    input_look_take(way);
+    for (int i = 0; i < 2; i++) {
+        float v = (rest[i] + way[i]) * NET32_POINT, sent = v > 32767 ? 32767 : v < -32767 ? -32767 : v;
+        in->look[i] = (int16_t)sent, rest[i] = (v - (float)in->look[i]) / NET32_POINT;
+    }
+}
 static void point(NetInput *in) {                          // this player's, for a step to come
     static float rest[2];
     float way[2];
     input_pointer_take(way);
-    in->mouse = frame32_pointing() && input_kbm_last();
+    in->mouse = input_kbm_last() ? frame32_pointing() : 0;
     for (int i = 0; i < 2; i++) {
         float v = (rest[i] + way[i]) * NET32_POINT;
         v = !in->mouse ? 0 : v > 32767 ? 32767 : v < -32767 ? -32767 : v;
@@ -193,6 +215,13 @@ static void point(NetInput *in) {                          // this player's, for
 }
 int sync32_player(void) { return online ? net32_me() : -1; }
 
+void sync32_turn(const Cpu32 *c, uint32_t thread) {        // a thread's turn is over: time passes and others may run
+    if (!prefix || undo32_now()) return;
+    uint32_t r[4] = {step, 0xF0000000u | thread, c->r[14], (uint32_t)kern32_now_ns()};
+    plat_mutex_lock(&lock);
+    fwrite(r, sizeof r, 1, draws);
+    plat_mutex_unlock(&lock);
+}
 void sync32_random(Cpu32 *c) {                             // before sead::Random::getU32: r0 is the generator
     if (!kern32_lockstep || undo32_now()) return;
     sum = (sum ^ (ld_u32(c->r[0] + 12) ^ (uint64_t)c->r[14] << 32)) * 1099511628211ull;
@@ -233,7 +262,7 @@ void sync32_step(void) {                                   // before player 1's 
         net32_check(step + 1, sum ^ kern32_now_ns());
         input_poll(&local.buttons, &local.stick[0], &local.stick[1], &local.stick[2], &local.stick[3]);
         swarm32_input(0, &local.buttons, local.stick);
-        point(&local);
+        point(&local), look(&local);
         net32_exchange(step, &local, input);
     }
     plat_mutex_lock(&lock);

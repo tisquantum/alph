@@ -27,6 +27,7 @@ static float late;                                  // the last whole step began
 static float f = 1;                                 // the same, for the amounts
 static uint32_t world;                              // of the physics
 #define THE_WORLD (MAIN + 0x1ea9258)                // where the game has it: 0 from its destructor on
+#define THE_CAMERAS (MAIN + 0x18a1d54)              // the same for the list of the players' cameras
 static int own;                                     // it was moved at the last whole step
 // frames a second, frame_rate in alph.ini; 0: as the game has it, 30
 double frame32_rate(void) {
@@ -40,7 +41,14 @@ double frame32_rate(void) {
 }
 static int off;                                     // this frame is not a whole step of the game
 static void compare(int after);
-static uint32_t cameras; static int own_cameras;
+static uint32_t cameras; static int own_cameras;    // those the last whole step moved
+// The cameras as the game has them now, 0x28 bytes each, and how many: a new level readies its own before their first
+// step, when the last level's are gone.
+static uint32_t camera_list(uint32_t *n) {
+    uint32_t list = ld_u32(THE_CAMERAS), first = list ? ld_u32(list + 0x14) : 0;
+    *n = first ? ld_u32(list + 0x10) : 0;
+    return first;
+}
 static float *at(uint32_t a) { return undo32_at(a, 0x400); }
 // The part of a way covered in this frame when a whole step covers k of what is left.
 static float part(float k) { return f == 1 ? k : k >= 1 ? 1 : k <= 0 ? 0 : 1 - powf(1 - k, f); }
@@ -277,7 +285,7 @@ int frame32_placed(Cpu32 *c) {
     if (!off) {
         uint32_t creature = c->r[4], model = more ? ld_u32(creature + 0x374) : 0;
         if (!model) return 0;
-        rt32_call(c, ld_u32(ld_u32(model) + 0x3c), model, 0, 0, 0);
+        rt32_call_aside(c, ld_u32(ld_u32(model) + 0x3c), model, 0, 0, 0);   // in a whole step, where frames lie between
         // the class with a skeleton (+0xe8); in bingo battles some are of the plain one, which ends before that
         uint32_t skeleton = c->r[0] && ld_u32(c->r[0] + 0x10) == MAIN + 0x16b5a4c ? ld_u32(c->r[0] + 0xe8) : 0;
         if (!skeleton) return 0;
@@ -381,7 +389,8 @@ static void steered(Cpu32 *c, int face) {
     drive[i].falls = body && drive[i].to[1] == *at(body + 0x120);   // its height is left to the physics
 }
 void frame32_drive(Cpu32 *c) {
-    if (!steering && cameras) swarm32_push(c, ld_u32(ld_u32(cameras + 0x14)));
+    uint32_t n, list = camera_list(&n);
+    if (!steering && n) swarm32_push(c, ld_u32(list));
     steered(c, DRIVE);
 }
 void frame32_face(Cpu32 *c) { steered(c, FACE); }
@@ -569,7 +578,8 @@ void frame32_particle_age(Cpu32 *c) { if (fine()) c->f32[2] -= *at(c->r[4] + 0x4
 static struct { uint32_t aim, gyro, on, cursor, view, proj, a, b; int seen, free, shown; } aims[4]; static int aimed;
 static uint32_t cursor;
 // The mouse points, as the gyro of a controller does: its way moves the place itself, seen from the camera, on every
-// frame, as far as the captain throws. It turns the camera only while B_LOOK is held.
+// frame, as far as the captain throws. It turns the camera (frame32_look) while B_LOOK is held, or as mouse_aim and
+// B_MOUSE say.
 //
 // The game also lets the stick that walks push the cursor, ahead of the captain. Once the mouse has moved, the cursor is
 // the mouse's alone, until a gamepad is used: it goes along with the captain and stays where it is on the screen, so it
@@ -578,49 +588,145 @@ static uint32_t cursor;
 //
 // Online the mouse's way is part of what the players exchange for each step, and both machines move both cursors by it.
 // The frames between two steps go the way of the next one, and what they did is forgotten with them (`ahead`).
-typedef struct { uint32_t aim, step; float x, z; } Held;   // the cursor a mouse has, and where the camera looked then
+// the cursor a mouse has, where the camera looked then, and its way from the captain
+typedef struct { uint32_t aim, step; float x, z, tilt, way[2]; } Held;
 static Held held[2], ahead[2];
 static uint32_t whole_steps;
+static int again;
+enum { MOUSE_TURNS, MOUSE_AIMS, MOUSE_VIEW };       // mouse_aim in alph.ini: the camera, the cursor, both as one
 int frame32_pointing(void) {
-    static int is, once;
+    static int is, once, presses;
     static unsigned seen;
     if (!once || seen != cfg_version()) {
         const char *v = cfg_get("TOTK_MOUSE_AIM");
-        once = 1, seen = cfg_version(), is = !v || !*v || atoi(v);
+        int now = !v || !*v ? MOUSE_AIMS : atoi(v);
+        if (!once || now != is) presses = input_mouse_presses();   // a new setting counts as it is written
+        once = 1, seen = cfg_version(), is = now;
     }
-    return is;
+    if (!(input_mouse_presses() - presses & 1)) return is;
+    return is == MOUSE_AIMS ? MOUSE_VIEW : MOUSE_AIMS;
 }
 static int between(void) { return off && kern32_lockstep; }
+// The mouse turns the camera itself, not by way of the right stick, which has a dead zone, a speed limit and a camera
+// that follows it late: each count is an angle, whole on the frame that has it.
+//
+// The camera object (+0xE74 of the camera) keeps the direction from what it looks at to its eye several times, as it
+// follows its target: +0 from, +0xC to, +0x18 shown, +0x24 and +0x44 followed, +0x3C0 and +0x3CC the last two results.
+// Turning them all by one angle turns the picture by it and leaves whatever the camera is doing as it was. The game has
+// no such state for the angle up and down, only a fixed one for each distance: `tilt` is what the mouse adds to it.
+#define LOOK_TURN 0.0013962634f                     // radians a count: 0.08 degrees
+#define LOWEST 0.21f                                // of the eye above what it looks at, in radians: 12 degrees
+#define HIGHEST 1.48f                               // and 85; straight down it would not know which way is up
+static struct { uint32_t camera; float tilt; } tilted[2], tilted_ahead[2];
+// Sine and cosine from the tangent of half the angle, by sums and products alone: both machines need the same bits.
+static void angle(float a, float *co, float *si) {
+    float h = a / 2, q = h * h, t = h * (1 + q * (1 / 3.0f + q * (2 / 15.0f + q * (17 / 315.0f)))), n = 1 + t * t;
+    *co = (1 - t * t) / n, *si = 2 * t / n;
+}
+static int camera_of(uint32_t camera) {             // the player with this camera and a mouse for it, or -1
+    uint32_t n, list = camera_list(&n);
+    for (int i = 0; i <= (sync32_player() >= 0) && (uint32_t)i < n; i++)
+        if (ld_u32(list + 0x28 * (uint32_t)i) == camera) return i;
+    return -1;
+}
+void frame32_look(Cpu32 *c) {
+    uint32_t camera = c->r[4], dir = ld_u32(camera + 0xe74);
+    int who = camera_of(camera), me = sync32_player() >= 0 ? sync32_player() : 0;
+    if (who < 0) return;
+    // +0xC of its state: 0 where the eye goes by direction and angle. A mission opens with a view of its own, which the
+    // game keeps until the right stick is used: there the mouse is that stick, and turns the camera from then on.
+    int led = swarm32_controls(who), mine = led && !ld_u32(ld_u32(camera + 0x13d4) + 0xc);
+    if (tilted[who].camera != camera) tilted[who].camera = camera, tilted[who].tilt = 0;
+    tilted_ahead[who] = between() && tilted_ahead[who].camera == camera && again ? tilted_ahead[who] : tilted[who];
+    if (who == me && led) input_look_want(frame32_pointing() != MOUSE_AIMS, !mine);
+    if (!mine) return;
+    float way[2];
+    if (sync32_player() >= 0) sync32_look(who, way);
+    else if (!kern32_lockstep) input_look_take(way);
+    else return;
+    float share = between() ? f : 1;
+    (between() ? tilted_ahead : tilted)[who].tilt += way[1] * share * LOOK_TURN;
+    if (way[0] == 0 || !dir) return;
+    float co, si;
+    angle(way[0] * share * LOOK_TURN, &co, &si);
+    static const uint16_t kept_at[] = {0, 0xc, 0x18, 0x24, 0x44, 0x3c0, 0x3cc};
+    for (size_t i = 0; i < sizeof kept_at / sizeof *kept_at; i++) {
+        float *v = at(dir + kept_at[i]), x = v[0], z = v[2];
+        v[0] = x * co - z * si, v[2] = z * co + x * si;
+    }
+}
+void frame32_tilt(Cpu32 *c) {
+    int who = camera_of(c->r[4]);
+    if (who < 0 || tilted[who].camera != c->r[4]) return;
+    float *tilt = &(between() ? tilted_ahead : tilted)[who].tilt, own_angle = c->f32[16];
+    if (*tilt == 0) return;
+    float low = fminf(LOWEST, own_angle), high = fmaxf(HIGHEST, own_angle), sum = own_angle + *tilt;
+    c->f32[16] = sum < low ? low : sum > high ? high : sum;
+    *tilt = c->f32[16] - own_angle;                 // so that the way back starts at once
+}
+// The cursor keeps its place in the view while the mouse tilts it: the ground there is farther from the captain, who is
+// about in the middle, the flatter the camera looks. way: from the captain, ahead and across; sn, cs: of the camera's
+// angle; far: from its eye to the captain; from: the angle's change since the cursor was put there.
+#define REACH 400.0f                                // the game's own limit
+static float ground(float sn, float cs, float far, float up) {   // how far ahead the view meets it, up from the middle
+    float n = sn - up * cs;
+    return n * REACH > up * far ? up * far / n : REACH;
+}
+static void tilt_way(float way[2], float sn, float cs, float far, float from) {
+    float co, si;
+    angle(from, &co, &si);
+    float was_sn = sn * co - cs * si, was_cs = cs * co + sn * si, was = far + way[0] * was_cs;
+    if (was < far * 0.1f) return;
+    way[0] = ground(sn, cs, far, way[0] * was_sn / was);
+    way[1] *= (far + way[0] * cs) / was;
+}
+// Where the view keeps the cursor when the mouse only turns it: this far above the middle of the picture, as a tangent.
+#define VIEW_UP 0.09f
+#define VIEW_TAKES 0.3f                             // of the way there in a step, after it was elsewhere
 void frame32_aim_speed(Cpu32 *c) {                  // r4 the aim; s16, s18, s20 the stick's way, s22 its speed
     c->f32[22] *= f;
     float *a = at(c->r[4]), way[2];
     uint32_t leader = ld_u32(c->r[4]);
     int online = sync32_player() >= 0, me = online ? sync32_player() : 0, who = swarm32_player_of(leader);
-    if (who < 0 || who > online || !cameras || (uint32_t)who >= ld_u32(cameras + 0x10)) return;
+    uint32_t n, list = camera_list(&n);
+    if (who < 0 || who > online || (uint32_t)who >= n) return;
     Held *h = between() ? &ahead[who] : &held[who];
     if (who == me && frame32_pointing()) input_pointer_want();
     int mouse;
     if (online) mouse = sync32_point(who, way);
-    else if ((mouse = frame32_pointing() && !kern32_lockstep)) input_pointer_take(way), mouse = input_kbm_last();
+    else if ((mouse = kern32_lockstep ? 0 : frame32_pointing())) input_pointer_take(way), mouse = input_kbm_last() ? mouse : 0;
     if (!mouse) { h->aim = 0; if (!between()) ahead[who] = *h; return; }
-    uint32_t camera = ld_u32(ld_u32(cameras + 0x14) + 0x28 * (uint32_t)who);
+    uint32_t camera = ld_u32(list + 0x28 * (uint32_t)who);
     const float *eye = at(camera + 0x6c), *to = at(camera + 0x78);
     float x = to[0] - eye[0], z = to[2] - eye[2], l = sqrtf(x * x + z * z);   // no hypotf: both machines need the same bits
     float share = between() ? f : 1, ahead_by = -way[1] * share * POINT_UNITS, across = way[0] * share * POINT_UNITS;
     if (!(l > 0)) return;
     x /= l, z /= l;
     int moved = way[0] != 0 || way[1] != 0;
-    if (moved || h->aim) {
+    if (moved || h->aim || mouse == MOUSE_VIEW) {
+        float y = eye[1] - to[1], far = sqrtf(l * l + y * y), tilt = (between() ? tilted_ahead : tilted)[who].tilt;
         if (h->aim == c->r[4] && whole_steps - h->step < 4) {
-            float same = h->x * x + h->z * z, turned = h->x * z - h->z * x, ax = a[1], az = a[3];
+            // not where the game has it: the button for the camera behind the leader throws it as far as it goes
+            float same = h->x * x + h->z * z, turned = h->x * z - h->z * x, ax = h->way[0], az = h->way[1];
             a[1] = ax * same - az * turned, a[3] = ax * turned + az * same;
+        } else h->tilt = tilt;
+        if (tilt != h->tilt || mouse == MOUSE_VIEW) {
+            float at_now[2] = {a[1] * x + a[3] * z, a[3] * x - a[1] * z};
+            if (tilt != h->tilt) tilt_way(at_now, y / far, l / far, far, tilt - h->tilt);
+            if (mouse == MOUSE_VIEW) {
+                float k = part(VIEW_TAKES);
+                at_now[0] += (ground(y / far, l / far, far, VIEW_UP) - at_now[0]) * k, at_now[1] -= at_now[1] * k;
+            }
+            a[1] = x * at_now[0] - z * at_now[1], a[3] = z * at_now[0] + x * at_now[1];
         }
-        h->aim = c->r[4], h->step = whole_steps, h->x = x, h->z = z;
+        h->aim = c->r[4], h->step = whole_steps, h->x = x, h->z = z, h->tilt = tilt;
         c->f32[22] = 0;
     }
+    if (moved) a[1] += x * ahead_by - z * across, a[3] += z * ahead_by + x * across;
+    float way_long = sqrtf(a[1] * a[1] + a[3] * a[3]);
+    if (h->aim && way_long > REACH) a[1] *= REACH / way_long, a[3] *= REACH / way_long;
+    h->way[0] = a[1], h->way[1] = a[3];
     if (!between()) ahead[who] = *h;
-    if (!moved) return;
-    a[1] += x * ahead_by - z * across, a[3] += z * ahead_by + x * across;
 }
 // Walking halves the reach, which would pull the cursor in, but not for who aims with motion controls (r0). Nor here.
 void frame32_aim_reach(Cpu32 *c) {
@@ -746,7 +852,7 @@ int frame32_calc(Cpu32 *c) {
     }
     uint32_t r0 = c->r[0];
     sticks();
-    if (own_cameras) rt32_call(c, MAIN + 0xd63c4c, cameras, 0, 0, 0);
+    if (own_cameras && ld_u32(THE_CAMERAS) == cameras) rt32_call(c, MAIN + 0xd63c4c, cameras, 0, 0, 0);
     if (own && creatures) put(c, 0), steer(c);
     if (own && world && creatures) poses_only(c);
     if (own && world) { rt32_call(c, MAIN + 0xe99784, world, 0, 0, 0); if (creatures) put(c, 1); }

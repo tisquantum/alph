@@ -2,6 +2,20 @@
 
 What each release brings. The release workflow publishes the part under a version's heading as that release's notes.
 
+## v0.6.0
+
+**The mouse turns the camera one to one.** It no longer plays the right stick: the camera turns by exactly as much as the mouse moves, at once, with no dead zone, speed limit or smoothing. It also looks up and down, which the game itself cannot. Hold the middle mouse button or Left Alt, as before.
+
+**Turn and aim at once.** A new choice under Settings, Controls, Mouse: the mouse turns the camera all the time and the throw cursor stays in the middle of the view. Look up to throw farther, down to throw nearer. T switches between this and plain aiming while you play.
+
+**The cursor moves with your view.** Turning or tilting the camera keeps it at its place on the screen. The button for the camera behind the leader no longer throws it out to its full reach when you aim with the mouse.
+
+**New settings.** The camera has a mouse speed of its own, and looking up and down can be turned round or off. The key that switches the mouse, and the one you hold to turn the camera, can be changed under Settings, Buttons, for the keyboard, the mouse and the gamepad.
+
+**Online games stay together when a level starts.** When one player's frame rate was above 30, the two games could part in the first seconds of a level and the match ended. It happened mostly while shaders were still being prepared, as in the first games after an installation.
+
+Online the camera follows the mouse by a few steps, as everything else does. Both players need v0.6.0.
+
 ## v0.5.4
 
 **The story goes on after the prologue.** At 30 frames a second, the setting a new installation has, the game could close when Charlie's prologue ended and Alph's first day was about to begin. It closed with code 3.

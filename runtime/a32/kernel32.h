@@ -30,6 +30,7 @@ extern int kern32_no_services;         // a connection to an OS service ends the
 
 void kern32_run_main(void (*fn)(Cpu32 *c), uint32_t sp);   // fn becomes the guest's main thread; returns when it ends
 uint32_t kern32_main_handle(void);
+void sync32_turn(const Cpu32 *c, uint32_t thread);         // sync32.c: for its record
 Cpu32 *kern32_cpu(void);                                   // the calling guest thread's, NULL on a host thread
 uint64_t kern32_svc_count(void);
 void kern32_report(void);

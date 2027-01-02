@@ -32,7 +32,7 @@ typedef int SOCKET;
 #define PIECE 1024
 #define MAX_SESSION (4u << 20)
 #define HISTORY 1024                                       // steps kept; a power of two
-#define MAX_REPEAT 64                                      // inputs in one packet
+#define MAX_REPEAT 56                                      // inputs in one packet, which the relay takes up to 1200 bytes of
 enum { T_REGISTER, T_ASK, T_PIECE, T_START, T_INPUT, T_BYE, T_REFUSE, T_RELAY, T_LIST, T_LISTED };   // T_REGISTER and T_LIST are for the relay, T_RELAY and T_LISTED from it
 enum { CHECK, READY, NO_ROOM, FULL, BUSY };                // what the relay says to T_REGISTER
 
@@ -48,8 +48,9 @@ typedef struct { Header h; uint64_t cookie; uint32_t status; } Relayed;
 typedef struct { Register r; uint32_t from; } List;
 typedef struct { char room[16]; Notice n; uint16_t minutes; } Listing;
 typedef struct { Relayed r; uint16_t total, n; Listing game[24]; } Listed;
-typedef struct { uint32_t buttons; int16_t stick[4], point[2]; } Wire;
-#define WIRE_MOUSE 0x80000000u                             // of the buttons, which end before it
+typedef struct { uint32_t buttons; int16_t stick[4], point[2], look[2]; } Wire;
+#define WIRE_MOUSE 0x80000000u                             // of the buttons, which end before these: mouse is not 0,
+#define WIRE_VIEW  0x40000000u                             // and it is 2
 typedef struct { Header h; uint32_t confirmed, check_step; uint64_t check; uint32_t first, n; Wire input[MAX_REPEAT]; } Input;
 #pragma pack(pop)
 #define INPUT_BYTES(n) (offsetof(Input, input) + (n) * sizeof(Wire))
@@ -365,8 +366,8 @@ static void send_input(void) {                             // mu held
     p.n = sent_to - confirmed < MAX_REPEAT ? sent_to - confirmed : MAX_REPEAT;
     for (uint32_t i = 0; i < p.n; i++) {
         const NetInput *k = &mine[(confirmed + i) % HISTORY];
-        p.input[i].buttons = ((uint32_t)k->buttons & ~WIRE_MOUSE) | (k->mouse ? WIRE_MOUSE : 0);
-        memcpy(p.input[i].point, k->point, sizeof k->point);
+        p.input[i].buttons = ((uint32_t)k->buttons & ~(WIRE_MOUSE | WIRE_VIEW)) | (k->mouse ? WIRE_MOUSE : 0) | (k->mouse == 2 ? WIRE_VIEW : 0);
+        memcpy(p.input[i].point, k->point, sizeof k->point), memcpy(p.input[i].look, k->look, sizeof k->look);
         for (int s = 0; s < 4; s++) p.input[i].stick[s] = (int16_t)k->stick[s];
     }
     send_bytes(&p, INPUT_BYTES(p.n));
@@ -400,8 +401,9 @@ static void receiver(void *arg) {
             for (uint32_t i = 0; i < p->n; i++) {
                 if (p->first + i != got_to) continue;
                 NetInput *k = &theirs[got_to++ % HISTORY];
-                k->buttons = p->input[i].buttons & ~WIRE_MOUSE, k->mouse = (p->input[i].buttons & WIRE_MOUSE) != 0;
-                memcpy(k->point, p->input[i].point, sizeof k->point);
+                uint32_t b = p->input[i].buttons;
+                k->buttons = b & ~(WIRE_MOUSE | WIRE_VIEW), k->mouse = !(b & WIRE_MOUSE) ? 0 : b & WIRE_VIEW ? 2 : 1;
+                memcpy(k->point, p->input[i].point, sizeof k->point), memcpy(k->look, p->input[i].look, sizeof k->look);
                 for (int s = 0; s < 4; s++) k->stick[s] = p->input[i].stick[s];
             }
             if (p->confirmed > confirmed && p->confirmed <= sent_to) confirmed = p->confirmed;

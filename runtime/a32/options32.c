@@ -42,8 +42,11 @@ static const Row controls[] = {
      LIST("auto", "xbox", "nintendo"), LIST("Automatic", "The bottom button", "The right button")},
     {"MOTION", "Motion sensors", "For the game's own motion controls. Turn those on in the game's options too.", "1", no_yes, off_on},
     {"RUMBLE_STRENGTH", "Rumble", "In percent. 0 turns it off.", "130", .from = 0, .to = 300, .step = 10},
-    {"MOUSE_AIM", "Mouse", "Aiming, it turns the camera while \"Hold to turn the camera\" is held.", "1", no_yes, LIST("Turns the camera", "Aims")},
-    {"MOUSE_SENS", "Mouse speed", "0 turns the mouse off.", "1", .from = 0, .to = 10, .step = .1},
+    {"MOUSE_AIM", "Mouse", "Aiming, it turns the camera while \"Hold to turn the camera\" is held.", "1",
+     LIST("1", "2", "0"), LIST("Aims", "Turns the camera and aims with it", "Turns only the camera")},
+    {"MOUSE_SENS", "Mouse speed", "Of the throw cursor. 0 turns the mouse off.", "1", .from = 0, .to = 10, .step = .1},
+    {"CAMERA_SENS", "Mouse speed of the camera", "Whenever the mouse turns the camera, held or always.", "1", .from = .1, .to = 10, .step = .1},
+    {"CAMERA_TILT", "Mouse up and down", "What it does to the camera.", "1", LIST("1", "-1", "0"), LIST("Looks up and down", "The other way round", "Nothing")},
     {"PROMPTS", "Button prompts", "What the game's hints show.", "live",
      LIST("live", "pc", "xbox", "playstation", "nintendo"), LIST("Of the device in use", "Keyboard and mouse", "Xbox", "PlayStation", "Nintendo")}};
 static const Row general[] = {
@@ -60,7 +63,8 @@ static const struct { uint8_t action; const char *what; } binds[] = {
     {B_SL_UP, "Walk forward"}, {B_SL_DOWN, "Walk back"}, {B_SL_LEFT, "Walk left"}, {B_SL_RIGHT, "Walk right"},
     {B_SR_UP, "Look up"}, {B_SR_DOWN, "Look down"}, {B_SR_LEFT, "Look left"}, {B_SR_RIGHT, "Look right"},
     {B_SQUAD_UP, "Squad forward"}, {B_SQUAD_DOWN, "Squad back"}, {B_SQUAD_LEFT, "Squad left"}, {B_SQUAD_RIGHT, "Squad right"},
-    {B_SQUAD, "Hold to move the squad"}, {B_LOOK, "Hold to turn the camera"}};
+    {B_SQUAD, "Hold to move the squad"}, {B_LOOK, "Hold to turn the camera"},
+    {B_MOUSE, "Switch the mouse: aim, turn"}};
 enum { BINDS = sizeof binds / sizeof *binds };             // and one more row: all as it was
 
 static const struct { const char *name; const Row *rows; int n; } pages[] = {

@@ -58,6 +58,8 @@ void frame32_physics(Cpu32 *c);
 void swarm32_follower(Cpu32 *c);
 void swarm32_leader(Cpu32 *c);
 void frame32_cameras(Cpu32 *c);
+void frame32_look(Cpu32 *c);
+void frame32_tilt(Cpu32 *c);
 void frame32_own_end(Cpu32 *c);
 void frame32_spin(Cpu32 *c);
 int frame32_filter(Cpu32 *c);

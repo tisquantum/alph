@@ -15,6 +15,8 @@ VALUES = (1280.0, 720.0, 640.0, 360.0, -1280.0, -720.0, -640.0, -360.0, 16 / 9, 
 HOOKS = {
     0xaea0: ('frame32_calc', 0xe2800028, 'may return'),  # the game's step: every task's calc
     0xd63c4c: ('frame32_cameras', 0xe92d4ff0),   # the cameras' step
+    0xad0fa4: ('frame32_look', 0xe5940e74),      # a player's camera r4 is about to follow its direction
+    0xacd2a0: ('frame32_tilt', 0xe5945e74),      # and to put its eye at the angle s16 above what it looks at
     0x9e6a68: ('frame32_filter', 0xe92d4830, 'may return'),     # a camera value follows its target: r0 is the filter
     0x9e68ec: ('frame32_turn', 0xe92d4830, 'may return'),       # a camera direction does
     0x9e5cdc: ('frame32_chase', 0xed902a0d, 'may return'),      # one that gathers speed

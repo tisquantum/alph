@@ -21,12 +21,14 @@ void input32_bind(void);
 void frame32_idle(uint64_t ns);                    // this machine waited so long for its display or the other player
 int sync32_point(int player, float way[2]);         // online: of their mouse for the throw cursor, 0 if it has none
 int sync32_next_sticks(int player, int32_t was[4], int32_t now[4]);   // online: of this step and the next, 0 if not known
-int frame32_pointing(void);                        // frame32.c: the mouse moves the throw cursor, mouse_aim in alph.ini
+int sync32_look(int player, float way[2]);          // online: the same of the way their mouse turns the camera
+int frame32_pointing(void);                        // frame32.c: 1 the mouse moves the throw cursor, 2 it turns the view with it
 double frame32_rate(void);                         // frame32.c: frames shown a second, 0 for the game's own 30
 void swarm32_input(int player, uint64_t *buttons, int32_t sticks[4]);   // swarm32.c: takes the right stick
 void swarm32_step(void);
 int swarm32_player_of(uint32_t leader);                 // -1: nobody
 int swarm32_push(struct Cpu32 *c, uint32_t camera);
+int swarm32_controls(int player);                       // 0 in a menu, a cutscene, while the game is paused
 void input32_sticks(int player, int32_t was[4], int32_t now[4]);   // as the game last read them, and as they are
 void glyphs32_texture(uint32_t mem, uint32_t w, uint32_t h, uint32_t size);   // glyphs32.c: a texture was set up
 void glyphs32_frame(void);

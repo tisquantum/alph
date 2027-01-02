@@ -210,7 +210,7 @@ static const struct { const char *name; int bit; } script_buttons[] = {
     {"A", B_A}, {"B", B_B}, {"X", B_X}, {"Y", B_Y}, {"LCLICK", B_STICK_L}, {"RCLICK", B_STICK_R}, {"L", B_L}, {"R", B_R},
     {"ZL", B_ZL}, {"ZR", B_ZR}, {"PLUS", B_PLUS}, {"MINUS", B_MINUS}, {"LEFT", B_LEFT}, {"UP", B_UP}, {"RIGHT", B_RIGHT}, {"DOWN", B_DOWN},
 #ifdef ALPH
-    {"SQUAD", B_SQUAD}, {"LOOK", B_LOOK},
+    {"SQUAD", B_SQUAD}, {"LOOK", B_LOOK}, {"SWITCH", B_MOUSE},
 #endif
 };
 static ScriptEv *script_ev;
@@ -222,8 +222,9 @@ static int32_t script_mouse[2];      // one-shot raw counts, consumed by the cam
 #ifdef ALPH   // under lock: input_squad's and input_pointer_*'s, see input.h; [player]
 static float squad_way[2][2], squad_script[2][2];
 static int squad_held[2], look_held;
-static uint64_t pointer_until;       // plat_now_ns
-static float pointer_way[2];
+static uint64_t pointer_until, look_until;   // plat_now_ns
+static float pointer_way[2], look_way[2];
+static int look_all, look_by_stick, mouse_presses;
 #endif
 static int32_t script_wheel;         // one-shot wheel notches, taken with the real ones (wheel_stick); under lock
 
@@ -592,9 +593,17 @@ static void mouse_camera(int32_t out[2], int selector) {
             dx += script_mouse[0], dy += script_mouse[1];
             script_mouse[0] = script_mouse[1] = 0;
 #ifdef ALPH
-            if (now < pointer_until && !look_held && !squad_held[0]) {
-                pointer_way[0] += (float)dx * mouse_sens_get(), pointer_way[1] += (float)dy * mouse_sens_get();
-                dx = dy = 0;
+            if (!squad_held[0]) {
+                int points = now < pointer_until && !look_held && !look_all, asked = now < look_until;
+                // a cursor that is gone for a moment does not hand the mouse to the camera
+                int looks = asked && !points && (look_held || look_all || now > pointer_until + 2000000000);
+                if (looks && !look_by_stick && mouse_sens_get() > 0) {
+                    float k = (float)fmin(10, fmax(0.1, cfg_double("TOTK_CAMERA_SENS")));
+                    look_way[0] += (float)dx * k;
+                    look_way[1] += (float)dy * k * (float)cfg_double("TOTK_CAMERA_TILT");
+                }
+                if (points) pointer_way[0] += (float)dx * mouse_sens_get(), pointer_way[1] += (float)dy * mouse_sens_get();
+                if (points || (asked && !(looks && look_by_stick))) dx = dy = 0;
             }
 #endif
             input_mouse_stick(dx, dy, dt, mouse_sens_get(), held);
@@ -620,6 +629,24 @@ void input_pointer_take(float way[2]) {
     plat_mutex_lock(&lock);
     memcpy(way, pointer_way, sizeof pointer_way);
     pointer_way[0] = pointer_way[1] = 0;
+    plat_mutex_unlock(&lock);
+}
+int input_mouse_presses(void) {
+    plat_mutex_lock(&lock);
+    int n = mouse_presses;
+    plat_mutex_unlock(&lock);
+    return n;
+}
+void input_look_want(int all, int by_stick) {
+    plat_mutex_lock(&lock);
+    look_until = plat_now_ns() + 100000000;
+    look_all = all, look_by_stick = by_stick;
+    plat_mutex_unlock(&lock);
+}
+void input_look_take(float way[2]) {
+    plat_mutex_lock(&lock);
+    memcpy(way, look_way, sizeof look_way);
+    look_way[0] = look_way[1] = 0;
     plat_mutex_unlock(&lock);
 }
 int input_squad(int player, float way[2]) {
@@ -1287,6 +1314,7 @@ static void pad_bound(const PadState *s, int player, int layout, uint64_t *b, in
     input_map_pad_vector(s->pd, way, layout, B_SQUAD_LEFT, squad_way[player]);
     if (input_map_pad_held(s->pd, way, layout, B_SQUAD)) *b |= 1ull << B_SQUAD;
     if (input_map_pad_held(s->pd, way, layout, B_LOOK)) *b |= 1ull << B_LOOK;
+    if (input_map_pad_held(s->pd, way, layout, B_MOUSE)) *b |= 1ull << B_MOUSE;
 }
 
 // Under lock, once all of a poll is merged: what is Alph's own leaves the buttons.
@@ -1295,7 +1323,13 @@ static void squad_take(int player, uint64_t *b, int silent) {
         if (squad_script[player][i] != 0) squad_way[player][i] = squad_script[player][i];
     squad_script[player][0] = squad_script[player][1] = 0;
     squad_held[player] = !silent && *b >> B_SQUAD & 1;
-    if (!player) look_held = !silent && *b >> B_LOOK & 1;
+    if (!player) {
+        static int was;
+        int is = *b >> B_MOUSE & 1;
+        look_held = !silent && *b >> B_LOOK & 1;
+        if (is && !was && !silent) mouse_presses++;
+        was = is;
+    }
     if (silent) squad_way[player][0] = squad_way[player][1] = 0;
     *b &= (1ull << B_SHAKE) - 1;
 }
@@ -1605,7 +1639,8 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
                 float l = sqrtf(push[0] * push[0] + push[1] * push[1]);
                 squad_way[0][0] = push[0] / l, squad_way[0][1] = push[1] / l;
             }
-            b |= (uint64_t)input_map_held(down, B_SQUAD) << B_SQUAD | (uint64_t)input_map_held(down, B_LOOK) << B_LOOK;
+            b |= (uint64_t)input_map_held(down, B_SQUAD) << B_SQUAD | (uint64_t)input_map_held(down, B_LOOK) << B_LOOK |
+                 (uint64_t)input_map_held(down, B_MOUSE) << B_MOUSE;
 #endif
             input_map_stick(down, 1, k);
             if (walk) k[0] = (int32_t)(k[0] * walk_scale), k[1] = (int32_t)(k[1] * walk_scale);

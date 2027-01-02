@@ -36,7 +36,7 @@ On Linux it needs kernel 6.7 or later (Ubuntu 24.04, Debian 13 and Fedora 40 hav
 - **Real frame rates**: 60, 90, 120, 144 or any other. Every frame is run by the game's own code; nothing is interpolated.
 - **Internal resolution** up to four times the console's on each side: 1440p, 4K and 5K
 - **Aspect ratios** 16:9, 16:10, 21:9, 2.4:1, 32:9 and those between, showing more of the world
-- **Keyboard and mouse**: the mouse aims the throw cursor directly
+- **Keyboard and mouse**: the mouse aims the throw cursor directly and turns the camera one to one
 - **Controllers** with rumble, motion sensors and the touchpad
 - **Every control can be changed**, and the game's button pictures show the keys, Xbox or PlayStation buttons in use
 - **Moving the squad** freely, as with the C-stick of Pikmin 1 and 2, which *Pikmin 3* never had
@@ -62,7 +62,7 @@ Choose **Settings** on the start screen. In the game, F1 or Esc opens the same p
 |---|---|---|
 | Move | left stick | W A S D |
 | Aim | the leader, or motion controls | mouse |
-| Camera | right stick | mouse with the middle button held |
+| Camera | right stick | mouse with the middle button held, or always: T switches |
 | Move the squad | touchpad, or right stick held in | arrow keys, or mouse with G held |
 | Throw, pluck, punch | A | left button, Space |
 | Whistle | B | right button |

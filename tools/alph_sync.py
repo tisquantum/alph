@@ -3,8 +3,8 @@
     .venv\\Scripts\\python tools\\alph_sync.py <prefix a> <prefix b> [--heap STEP]
 
 Without --heap: for each random generator, the first step at which the two runs drew different numbers, and the
-same for the virtual clock. With it: which
-pages of the guest heap differ at that step, and a sample of the words.
+same for the virtual clock and for where the turns of each thread ended. With it: which pages
+of the guest heap differ at that step, and a sample of the words.
 """
 import argparse
 from collections import Counter
@@ -28,7 +28,8 @@ def draws(a, b):
                              f'callers {x[d[0], 2]:#x} {y[d[0], 2]:#x}')
         if len(x) != len(y):
             parts.append(f'{len(x)} and {len(y)} draws')
-        print((f'  {g:#x}: {n} draws: ' if g else '  the clock: ') + ('; '.join(parts) or 'identical'))
+        what = '  the clock: ' if not g else f'  thread {g & 0xFFFFFFF}: {n} turns: ' if g >> 28 == 15 else f'  {g:#x}: {n} draws: '
+        print(what + ('; '.join(parts) or 'identical'))
 
 
 def heap(a, b, step):
